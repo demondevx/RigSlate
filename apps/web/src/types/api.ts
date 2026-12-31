@@ -68,6 +68,10 @@ export type AudioMode = "off" | "mmaudio" | "ltx_native";
 
 export type AudioCrossfadeMs = 0 | 150 | 300;
 
+export type OutputResolution = "480p" | "720p" | "1080p" | "2k";
+
+export type UpscaleEngine = "seedvr2_3b" | "seedvr2_7b" | "realesrgan";
+
 export interface ShotParams {
   motion_intensity: number;
   speed_curve: SpeedCurve;
@@ -88,6 +92,8 @@ export interface ShotParams {
   auto_extend_count?: number;
   enable_audio: boolean;
   upscale_2x: boolean;
+  output_resolution?: OutputResolution | null;
+  upscale_engine?: UpscaleEngine;
   interpolate_fps: InterpolateFps;
   crop_box: Record<string, number> | null;
   camera_trajectory: Array<Record<string, unknown>> | null;

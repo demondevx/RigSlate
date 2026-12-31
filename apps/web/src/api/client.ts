@@ -12,6 +12,7 @@ import type {
   HardwareTierId,
   InterpolateFps,
   LensMm,
+  OutputResolution,
   PresetCategory,
   PresetControlMode,
   PresetDefaults,
@@ -35,6 +36,7 @@ import type {
   SystemStatus,
   Take,
   TakeStatus,
+  UpscaleEngine,
   VisualStyle,
 } from "../types/api";
 
@@ -93,6 +95,17 @@ const ENGINE_BACKENDS: readonly EngineBackend[] = [
 const LENS_MM_VALUES: readonly LensMm[] = [24, 35, 50, 85];
 const DURATION_SEC_VALUES: readonly DurationSec[] = [3, 5];
 const INTERPOLATE_FPS_VALUES: readonly InterpolateFps[] = [0, 24, 48, 60];
+const OUTPUT_RESOLUTIONS: readonly OutputResolution[] = [
+  "480p",
+  "720p",
+  "1080p",
+  "2k",
+];
+const UPSCALE_ENGINES: readonly UpscaleEngine[] = [
+  "seedvr2_3b",
+  "seedvr2_7b",
+  "realesrgan",
+];
 const PRESET_CONTROL_MODES: readonly PresetControlMode[] = [
   "camera_lora",
   "uni3c",
@@ -485,7 +498,7 @@ function readNullableRecord(
 
 function decodeShotParams(raw: unknown): ShotParams {
   const obj = requireRecord(raw, "ShotParams");
-  return {
+  const params: ShotParams = {
     motion_intensity: readNumberWithDefault(obj, "motion_intensity", 0.85, "ShotParams"),
     speed_curve: readEnumWithDefault(
       obj,
@@ -580,6 +593,47 @@ function decodeShotParams(raw: unknown): ShotParams {
     ),
     simulate_oom: readBooleanWithDefault(obj, "simulate_oom", false, "ShotParams"),
   };
+
+  if (Object.prototype.hasOwnProperty.call(obj, "output_resolution")) {
+    const rawOutputResolution = obj["output_resolution"];
+    if (rawOutputResolution === null) {
+      params.output_resolution = null;
+    } else if (rawOutputResolution !== undefined) {
+      if (!isOneOf(rawOutputResolution, OUTPUT_RESOLUTIONS)) {
+        throw invalidResponseError(
+          "Invalid enum value at ShotParams.output_resolution.",
+        );
+      }
+      params.output_resolution = rawOutputResolution;
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(obj, "upscale_engine")) {
+    const rawUpscaleEngine = obj["upscale_engine"];
+    if (rawUpscaleEngine !== undefined && rawUpscaleEngine !== null) {
+      if (!isOneOf(rawUpscaleEngine, UPSCALE_ENGINES)) {
+        throw invalidResponseError(
+          "Invalid enum value at ShotParams.upscale_engine.",
+        );
+      }
+      params.upscale_engine = rawUpscaleEngine;
+    }
+  }
+
+  return params;
+}
+
+function serializeShotParamsPatch(
+  params: Partial<ShotParams>,
+): Partial<ShotParams> {
+  const serialized: Partial<ShotParams> = { ...params };
+  if (serialized.output_resolution === undefined) {
+    delete serialized.output_resolution;
+  }
+  if (serialized.upscale_engine === undefined) {
+    delete serialized.upscale_engine;
+  }
+  return serialized;
 }
 
 function decodeProject(raw: unknown): Project {
@@ -1256,17 +1310,25 @@ export async function createShot(
   projectId: string,
   payload: ShotCreate,
 ): Promise<Shot> {
+  const body: ShotCreate =
+    payload.params !== undefined
+      ? { ...payload, params: serializeShotParamsPatch(payload.params) }
+      : payload;
   return requestJson(
     `/projects/${encodeURIComponent(projectId)}/shots`,
-    jsonRequestInit("POST", payload),
+    jsonRequestInit("POST", body),
     decodeShot,
   );
 }
 
 export async function updateShot(shotId: string, payload: ShotUpdate): Promise<Shot> {
+  const body: ShotUpdate =
+    payload.params !== undefined && payload.params !== null
+      ? { ...payload, params: serializeShotParamsPatch(payload.params) }
+      : payload;
   return requestJson(
     `/shots/${encodeURIComponent(shotId)}`,
-    jsonRequestInit("PATCH", payload),
+    jsonRequestInit("PATCH", body),
     decodeShot,
   );
 }
@@ -1293,9 +1355,16 @@ export async function renderShot(
   shotId: string,
   payload: RenderRequest = {},
 ): Promise<Take> {
+  const body: RenderRequest =
+    payload.params_override !== undefined && payload.params_override !== null
+      ? {
+          ...payload,
+          params_override: serializeShotParamsPatch(payload.params_override),
+        }
+      : payload;
   return requestJson(
     `/shots/${encodeURIComponent(shotId)}/render`,
-    jsonRequestInit("POST", payload),
+    jsonRequestInit("POST", body),
     decodeTake,
   );
 }

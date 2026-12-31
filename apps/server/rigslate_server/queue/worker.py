@@ -16,19 +16,22 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
 from rigslate_server.compiler.workflow_compiler import (
+    LTX_CAMERA_LORA_FILENAME,
     StartFrameModelPreference,
     WorkflowCompiler,
     build_grounded_ambient_audio_prompt,
+    compile_seedvr2_upscale_workflow,
     compute_oom_fallback,
 )
 from rigslate_server.config import AppConfig, HardwareTierId
 from rigslate_server.db.repositories import Repository
 from rigslate_server.engines.base import InferenceAdapter, OutputRef
+from rigslate_server.engines.comfyui_adapter import ComfyUIAdapter
 from rigslate_server.errors import (
     AudioSynthesisError,
     ConflictError,
@@ -81,6 +84,9 @@ _MAX_SHOT_TITLE_LENGTH = 140
 _VALID_LENS_MM = frozenset({24, 35, 50, 85})
 _VALID_DURATION_SEC = frozenset({3, 5})
 _VALID_INTERPOLATE_FPS = frozenset({0, 24, 48, 60})
+_VALID_OUTPUT_RESOLUTIONS = frozenset({"480p", "720p", "1080p", "2k"})
+_VALID_UPSCALE_ENGINES = frozenset({"seedvr2_3b", "seedvr2_7b", "realesrgan"})
+_SEEDVR2_LOW_VRAM_TIERS = frozenset({"tier_low_8g", "tier_mid_12g"})
 OVERRIDABLE_PARAM_KEYS = frozenset(
     {
         "motion_intensity",
@@ -98,6 +104,8 @@ OVERRIDABLE_PARAM_KEYS = frozenset(
         "audio_cfg",
         "auto_extend_count",
         "enable_audio",
+        "output_resolution",
+        "upscale_engine",
         "upscale_2x",
         "interpolate_fps",
         "crop_box",
@@ -397,7 +405,20 @@ def compile_basic_graph(
     directives = _subdict(preset, "prompt_directives")
 
     aspect_ratio = str(params.get("aspect_ratio") or "16:9")
-    tier_w, tier_h = resolve_dimensions(aspect_ratio, tier)
+    raw_output_res = params.get("output_resolution")
+    output_resolution = (
+        raw_output_res.strip().lower()
+        if isinstance(raw_output_res, str) and raw_output_res.strip()
+        else None
+    )
+    raw_upscale_engine = params.get("upscale_engine")
+    upscale_engine = (
+        raw_upscale_engine.strip().lower()
+        if isinstance(raw_upscale_engine, str) and raw_upscale_engine.strip()
+        else "seedvr2_3b"
+    )
+    effective_dim_tier = "tier_low_8g" if output_resolution == "480p" else tier
+    tier_w, tier_h = resolve_dimensions(aspect_ratio, effective_dim_tier)
     raw_width = params.get("width")
     raw_height = params.get("height")
     if (
@@ -657,6 +678,8 @@ def compile_basic_graph(
         "engine_backend": engine_backend,
         "audio_mode": audio_mode,
         "enable_audio": enable_audio,
+        "output_resolution": output_resolution,
+        "upscale_engine": upscale_engine,
         "upscale_2x": upscale_2x,
         "interpolate_fps": interpolate_fps,
         "tier_profile": tier,
@@ -718,6 +741,57 @@ def _resolve_contained_existing_file_sync(project_root: Path, rel_path: str) -> 
     return resolved, resolved.is_file()
 
 
+def _is_ltx_camera_lora_installed_sync(config: AppConfig) -> bool:
+    candidate_roots: list[Path] = [config.resolved_models_dir]
+    if config.config_file_path.is_file():
+        try:
+            raw_settings = json.loads(config.config_file_path.read_text(encoding="utf-8"))
+            if isinstance(raw_settings, dict):
+                persisted_models = raw_settings.get("models_dir")
+                if isinstance(persisted_models, str) and persisted_models.strip():
+                    candidate_roots.append(Path(persisted_models.strip()))
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    candidate_roots.append(config.home_dir / "engine" / "ComfyUI" / "models")
+
+    seen: set[Path] = set()
+    for root in candidate_roots:
+        resolved_root = root.resolve()
+        if resolved_root in seen:
+            continue
+        seen.add(resolved_root)
+        lora_path = resolved_root / "loras" / LTX_CAMERA_LORA_FILENAME
+        if lora_path.is_file():
+            return True
+    return False
+
+
+def _comfyui_object_info_has_lora(object_info: dict[str, Any], filename: str) -> bool:
+    node_info = object_info.get("LoraLoaderModelOnly")
+    if not isinstance(node_info, dict):
+        return False
+    input_spec = node_info.get("input")
+    if not isinstance(input_spec, dict):
+        return False
+    required = input_spec.get("required")
+    if not isinstance(required, dict):
+        return False
+    lora_spec = required.get("lora_name")
+    if not isinstance(lora_spec, list) or not lora_spec:
+        return False
+    choices = lora_spec[0]
+    if not isinstance(choices, list):
+        return False
+    target = filename.lower()
+    for item in choices:
+        if not isinstance(item, str):
+            continue
+        normalized = item.replace("\\", "/").lower()
+        if normalized == target or normalized.endswith(f"/{target}"):
+            return True
+    return False
+
+
 class RenderQueueWorker:
     """Single-GPU serial job worker coordinating engine execution and postprocessing."""
 
@@ -758,6 +832,28 @@ class RenderQueueWorker:
             "completed_jobs_count": self._completed_jobs_count,
             "last_model_signature": self._last_model_signature,
         }
+
+    async def _resolve_ltx_camera_lora_enabled(self, params: dict[str, Any]) -> bool:
+        """Check whether the optional LTX-2.3 camera controls LoRA should be wired."""
+        if not bool(params.get("use_ltx_camera_lora", True)):
+            return False
+        if self.adapter.engine_id == "mock":
+            return True
+        if await asyncio.to_thread(_is_ltx_camera_lora_installed_sync, self.config):
+            return True
+        if isinstance(self.adapter, ComfyUIAdapter):
+            try:
+                object_info = await self.adapter.get_object_info()
+                if _comfyui_object_info_has_lora(object_info, LTX_CAMERA_LORA_FILENAME):
+                    return True
+            except (RigSlateError, OSError, RuntimeError):
+                logger.debug("Unable to inspect ComfyUI /object_info for LTX camera LoRA.")
+        logger.info(
+            "Optional LTX-2.3 camera controls LoRA is not installed locally; "
+            "continuing with base LTX-2.3 graph.",
+            extra={"lora_filename": LTX_CAMERA_LORA_FILENAME},
+        )
+        return False
 
     async def execute_start_frame_generation(
         self,
@@ -1243,6 +1339,39 @@ class RenderQueueWorker:
 
             typed_tier = _coerce_tier(tier)
             engine_backend = str(merged_params.get("engine_backend") or "wan22_i2v")
+            raw_output_res = merged_params.get("output_resolution")
+            output_resolution: str | None = (
+                raw_output_res.strip().lower()
+                if isinstance(raw_output_res, str) and raw_output_res.strip()
+                else None
+            )
+            if output_resolution is not None and output_resolution not in _VALID_OUTPUT_RESOLUTIONS:
+                raise RequestValidationError(
+                    f"Unsupported output_resolution value: '{output_resolution}'."
+                )
+            raw_upscale_engine = merged_params.get("upscale_engine")
+            upscale_engine = (
+                raw_upscale_engine.strip().lower()
+                if isinstance(raw_upscale_engine, str) and raw_upscale_engine.strip()
+                else "seedvr2_3b"
+            )
+            if upscale_engine not in _VALID_UPSCALE_ENGINES:
+                raise RequestValidationError(
+                    f"Unsupported upscale_engine value: '{upscale_engine}'."
+                )
+            should_run_seedvr2 = (
+                output_resolution in {"1080p", "2k"} and upscale_engine != "realesrgan"
+            )
+            if (
+                should_run_seedvr2
+                and output_resolution == "2k"
+                and typed_tier in _SEEDVR2_LOW_VRAM_TIERS
+            ):
+                raise RequestValidationError(
+                    "2K (2560x1440) SeedVR2 upscaling requires a 16 GB+ GPU tier "
+                    "(tier_std_16g or tier_pro_24g). Select 1080p with seedvr2_3b on "
+                    "8 to 12 GB GPUs."
+                )
             upscale_2x = bool(merged_params.get("upscale_2x", False))
             interpolate_fps = _as_int(merged_params.get("interpolate_fps"), 0)
             audio_mode = _resolve_audio_mode(merged_params, engine_backend)
@@ -1317,7 +1446,8 @@ class RenderQueueWorker:
                         project_root,
                     )
                     aspect_ratio = str(merged_params.get("aspect_ratio") or "16:9")
-                    target_w, target_h = resolve_dimensions(aspect_ratio, typed_tier)
+                    dim_tier = "tier_low_8g" if output_resolution == "480p" else typed_tier
+                    target_w, target_h = resolve_dimensions(aspect_ratio, dim_tier)
                     crop_box_raw = merged_params.get("crop_box")
                     crop_box = crop_box_raw if isinstance(crop_box_raw, dict) else None
                     stride = 32 if engine_backend == LTX_BACKEND else 16
@@ -1346,6 +1476,11 @@ class RenderQueueWorker:
 
             model_signature: str | None = None
             if self.compiler is not None:
+                use_ltx_camera_lora = (
+                    await self._resolve_ltx_camera_lora_enabled(merged_params)
+                    if engine_backend == LTX_BACKEND
+                    else True
+                )
                 compiled = self.compiler.compile_i2v(
                     shot=effective_shot,
                     preset=preset,
@@ -1353,6 +1488,7 @@ class RenderQueueWorker:
                     seed=seed,
                     start_frame_name=start_frame_name,
                     source_video_filename=source_video_filename,
+                    use_ltx_camera_lora=use_ltx_camera_lora,
                 )
                 graph = compiled.graph
                 workflow_hash = compiled.workflow_hash
@@ -1369,6 +1505,9 @@ class RenderQueueWorker:
                 )
 
             resolved_params["engine_backend"] = engine_backend
+            resolved_params["output_resolution"] = output_resolution
+            resolved_params["upscale_engine"] = upscale_engine
+            resolved_params["seedvr2_applied"] = False
             resolved_params["audio_mode"] = audio_mode
             resolved_params["audio_prompt"] = audio_prompt
             resolved_params["audio_negative_prompt"] = audio_negative_prompt
@@ -1580,6 +1719,14 @@ class RenderQueueWorker:
                 takes_dir / f".{take_id}.muxed.mp4",
                 project_root,
             )
+            seedvr2_raw_path = assert_within_root(
+                takes_dir / f".{take_id}.seedvr2.mp4",
+                project_root,
+            )
+            seedvr2_remuxed_path = assert_within_root(
+                takes_dir / f".{take_id}.seedvr2_av.mp4",
+                project_root,
+            )
             final_mp4_path = assert_within_root(takes_dir / f"{take_id}.mp4", project_root)
             poster_jpg_path = assert_within_root(takes_dir / f"{take_id}.jpg", project_root)
             sidecar_json_path = assert_within_root(takes_dir / f"{take_id}.json", project_root)
@@ -1779,6 +1926,252 @@ class RenderQueueWorker:
                     resolved_params["audio_workflow_hash"] = compiled_audio.workflow_hash
                     resolved_params["audio_prompt_used"] = effective_audio_prompt
 
+                seedvr2_applied = False
+                if should_run_seedvr2:
+                    if output_resolution == "2k" and typed_tier in _SEEDVR2_LOW_VRAM_TIERS:
+                        raise RequestValidationError(
+                            "2K (2560x1440) SeedVR2 upscaling requires a 16 GB+ GPU tier "
+                            "(tier_std_16g or tier_pro_24g). Select 1080p with seedvr2_3b on "
+                            "8 to 12 GB GPUs."
+                        )
+
+                    # Evict base video and MMAudio weights from VRAM before loading SeedVR2.
+                    try:
+                        await self.adapter.free_memory(unload_models=True)
+                        self._eviction_count += 1
+                        self._last_model_signature = None
+                    except (RigSlateError, RuntimeError, OSError):
+                        logger.warning(
+                            "Failed to flush VRAM before SeedVR2 upscaling",
+                            extra={"take_id": take_id},
+                        )
+
+                    await self.hub.broadcast(
+                        "job.progress",
+                        {
+                            "take_id": take_id,
+                            "stage": "upscaling_seedvr2",
+                            "step": 0,
+                            "total_steps": 1,
+                            "eta_sec": None,
+                        },
+                    )
+
+                    pre_upscale_path = source_for_postpass
+                    pre_probe = await probe_media(pre_upscale_path)
+                    pre_av_sync = await probe_av_sync(pre_upscale_path)
+                    pre_has_audio = bool(pre_av_sync.get("has_audio"))
+                    raw_pre_fps = pre_probe.get("fps") or pre_av_sync.get("video_fps")
+                    if (
+                        isinstance(raw_pre_fps, (int, float))
+                        and not isinstance(raw_pre_fps, bool)
+                        and raw_pre_fps > 0
+                    ):
+                        seedvr2_fps = max(8, min(60, round(float(raw_pre_fps))))
+                    else:
+                        seedvr2_fps = max(8, min(60, _as_int(resolved_params.get("fps"), 24)))
+
+                    uploaded_upscale_video = await self.adapter.upload_image(pre_upscale_path)
+                    typed_output_res: Literal["1080p", "2k"] = (
+                        "2k" if output_resolution == "2k" else "1080p"
+                    )
+                    typed_upscale_engine: Literal["seedvr2_3b", "seedvr2_7b"] = (
+                        "seedvr2_7b" if upscale_engine == "seedvr2_7b" else "seedvr2_3b"
+                    )
+                    upscale_aspect_ratio = str(
+                        merged_params.get("aspect_ratio")
+                        or resolved_params.get("aspect_ratio")
+                        or "16:9"
+                    )
+                    if self.compiler is not None:
+                        compiled_seedvr2 = self.compiler.compile_seedvr2_upscale(
+                            video_filename=uploaded_upscale_video,
+                            output_resolution=typed_output_res,
+                            tier_id=typed_tier,
+                            aspect_ratio=upscale_aspect_ratio,
+                            fps=seedvr2_fps,
+                            seed=seed,
+                            upscale_engine=typed_upscale_engine,
+                            filename_prefix=f"rigslate_seedvr2_{take_id}",
+                            simulate_oom=bool(merged_params.get("simulate_oom", False)),
+                        )
+                    else:
+                        compiled_seedvr2 = compile_seedvr2_upscale_workflow(
+                            video_filename=uploaded_upscale_video,
+                            output_resolution=typed_output_res,
+                            tier_id=typed_tier,
+                            aspect_ratio=upscale_aspect_ratio,
+                            fps=seedvr2_fps,
+                            seed=seed,
+                            upscale_engine=typed_upscale_engine,
+                            filename_prefix=f"rigslate_seedvr2_{take_id}",
+                            simulate_oom=bool(merged_params.get("simulate_oom", False)),
+                        )
+
+                    seedvr2_prompt_id = await self.adapter.submit(
+                        compiled_seedvr2.graph,
+                        client_id=f"rigslate-{take_id}-seedvr2",
+                    )
+                    seedvr2_started_at = time.monotonic()
+                    seedvr2_output_ref: OutputRef | None = None
+                    seedvr2_oom_message: str | None = None
+                    seedvr2_error_message: str | None = None
+                    seedvr2_cancelled = False
+
+                    async for event in self.adapter.stream_events(seedvr2_prompt_id):
+                        if event.peak_vram_mb is not None:
+                            peak_vram_mb = max(peak_vram_mb or 0, event.peak_vram_mb)
+
+                        if self._is_cancelled(take_id):
+                            seedvr2_cancelled = True
+                            break
+
+                        if event.kind == "stage":
+                            await self.hub.broadcast(
+                                "job.progress",
+                                {
+                                    "take_id": take_id,
+                                    "stage": "upscaling_seedvr2",
+                                    "step": event.step,
+                                    "total_steps": event.total_steps or 1,
+                                    "eta_sec": None,
+                                },
+                            )
+                        elif event.kind == "progress":
+                            effective_total = event.total_steps or 1
+                            seedvr2_eta_sec: float | None = None
+                            if event.step > 0 and effective_total > 0:
+                                elapsed_up = max(0.0, time.monotonic() - seedvr2_started_at)
+                                sec_per_step = elapsed_up / event.step
+                                remaining_steps = max(0, effective_total - event.step)
+                                seedvr2_eta_sec = round(sec_per_step * remaining_steps, 1)
+                            await self.hub.broadcast(
+                                "job.progress",
+                                {
+                                    "take_id": take_id,
+                                    "stage": "upscaling_seedvr2",
+                                    "step": event.step,
+                                    "total_steps": effective_total,
+                                    "eta_sec": seedvr2_eta_sec,
+                                },
+                            )
+                        elif event.kind == "completed":
+                            seedvr2_output_ref = event.output_ref
+                            break
+                        elif event.kind == "error":
+                            if event.error_code == "CANCELLED" or self._is_cancelled(take_id):
+                                seedvr2_cancelled = True
+                                break
+                            msg = event.error_message or "SeedVR2 upscaling reported an error."
+                            if event.error_code == "CUDA_OOM" or "out of memory" in msg.lower():
+                                seedvr2_oom_message = msg
+                                break
+                            seedvr2_error_message = msg
+                            break
+
+                    if seedvr2_cancelled or self._is_cancelled(take_id):
+                        await self._finalize_cancelled(take_id, start_monotonic)
+                        return
+
+                    if seedvr2_oom_message is not None:
+                        await self._handle_oom(
+                            take_id=take_id,
+                            tier=tier,
+                            resolved_params=resolved_params,
+                            error_message=seedvr2_oom_message,
+                            start_monotonic=start_monotonic,
+                            peak_vram_mb=peak_vram_mb,
+                        )
+                        return
+
+                    if seedvr2_error_message is not None:
+                        await self._mark_failed(
+                            take_id=take_id,
+                            error_code="UPSCALE_FAILED",
+                            error_message=seedvr2_error_message,
+                            start_monotonic=start_monotonic,
+                            peak_vram_mb=peak_vram_mb,
+                        )
+                        return
+
+                    if seedvr2_output_ref is None:
+                        await self._mark_failed(
+                            take_id=take_id,
+                            error_code="UPSCALE_FAILED",
+                            error_message="SeedVR2 completed without returning an upscaled video.",
+                            start_monotonic=start_monotonic,
+                            peak_vram_mb=peak_vram_mb,
+                        )
+                        return
+
+                    await self.adapter.fetch_output(seedvr2_output_ref, seedvr2_raw_path)
+                    try:
+                        await self.adapter.free_memory(unload_models=True)
+                        self._eviction_count += 1
+                        self._last_model_signature = None
+                    except (RigSlateError, RuntimeError, OSError):
+                        logger.warning(
+                            "Failed to flush SeedVR2 VRAM after upscaling",
+                            extra={"take_id": take_id},
+                        )
+
+                    if self._is_cancelled(take_id):
+                        await self._finalize_cancelled(take_id, start_monotonic)
+                        return
+
+                    # SeedVR2 outputs video-only; re-mux original synchronized audio when present.
+                    if pre_has_audio:
+                        await mux_video_and_audio_atomic(
+                            seedvr2_raw_path,
+                            pre_upscale_path,
+                            seedvr2_remuxed_path,
+                        )
+                        post_remux_av = await probe_av_sync(seedvr2_remuxed_path)
+                        if not post_remux_av.get("has_audio"):
+                            raise RigSlateError(
+                                "Audio track was not preserved after SeedVR2 upscaling remux.",
+                                error_code="UPSCALE_AUDIO_LOST",
+                                status_code=500,
+                                primary_action="Retry Render",
+                            )
+                        source_for_postpass = seedvr2_remuxed_path
+                    else:
+                        source_for_postpass = seedvr2_raw_path
+
+                    upscaled_probe = await probe_media(source_for_postpass)
+                    expected_up_w = int(compiled_seedvr2.resolved_params["width"])
+                    expected_up_h = int(compiled_seedvr2.resolved_params["height"])
+                    probed_up_w = upscaled_probe.get("width")
+                    probed_up_h = upscaled_probe.get("height")
+                    if (
+                        not isinstance(probed_up_w, int)
+                        or not isinstance(probed_up_h, int)
+                        or probed_up_w != expected_up_w
+                        or probed_up_h != expected_up_h
+                    ):
+                        raise RigSlateError(
+                            f"SeedVR2 output dimensions ({probed_up_w}x{probed_up_h}) did not "
+                            f"match expected target ({expected_up_w}x{expected_up_h}).",
+                            error_code="UPSCALE_FAILED",
+                            status_code=500,
+                            primary_action="Inspect Media Logs",
+                        )
+
+                    seedvr2_applied = True
+                    resolved_params["output_resolution"] = typed_output_res
+                    resolved_params["upscale_engine"] = compiled_seedvr2.resolved_params[
+                        "upscale_engine"
+                    ]
+                    resolved_params["seedvr2_applied"] = True
+                    resolved_params["seedvr2_model_id"] = compiled_seedvr2.resolved_params[
+                        "seedvr2_model_id"
+                    ]
+                    resolved_params["seedvr2_workflow_hash"] = compiled_seedvr2.workflow_hash
+                    resolved_params["upscaled_width"] = probed_up_w
+                    resolved_params["upscaled_height"] = probed_up_h
+                    resolved_params["output_width"] = probed_up_w
+                    resolved_params["output_height"] = probed_up_h
+
                 graph_has_upscaler = any(
                     isinstance(node, dict) and node.get("class_type") == "ImageUpscaleWithModel"
                     for node in graph.values()
@@ -1789,7 +2182,7 @@ class RenderQueueWorker:
                 )
                 # Real ComfyUI executes injected ESRGAN/RIFE nodes in-graph; skip redundant
                 # FFmpeg upscaling or FPS resampling while keeping +faststart remux.
-                skip_ffmpeg_upscale = (
+                skip_ffmpeg_upscale = seedvr2_applied or (
                     self.adapter.engine_id != "mock" and upscale_2x and graph_has_upscaler
                 )
                 skip_ffmpeg_interpolate = (
@@ -1843,6 +2236,8 @@ class RenderQueueWorker:
                 await asyncio.to_thread(_unlink_if_exists_sync, mmaudio_sync_path)
                 await asyncio.to_thread(_unlink_if_exists_sync, raw_audio_path)
                 await asyncio.to_thread(_unlink_if_exists_sync, muxed_mp4_path)
+                await asyncio.to_thread(_unlink_if_exists_sync, seedvr2_raw_path)
+                await asyncio.to_thread(_unlink_if_exists_sync, seedvr2_remuxed_path)
 
             resolved_params["has_audio"] = has_audio
             resolved_params["audio_mode"] = audio_mode
@@ -1878,6 +2273,9 @@ class RenderQueueWorker:
                 "audio_codec": audio_codec,
                 "audio_sample_rate": audio_sample_rate,
                 "enable_audio": enable_audio,
+                "output_resolution": resolved_params.get("output_resolution"),
+                "upscale_engine": resolved_params.get("upscale_engine"),
+                "seedvr2_applied": bool(resolved_params.get("seedvr2_applied", False)),
                 "upscale_2x": upscale_2x,
                 "interpolate_fps": interpolate_fps,
                 "chain_group_id": take.get("chain_group_id"),
@@ -2136,6 +2534,8 @@ class RenderQueueWorker:
                 ),
                 "auto_extend_count": 0,
                 "enable_audio": audio_mode != "off",
+                "output_resolution": merged_params.get("output_resolution"),
+                "upscale_engine": str(merged_params.get("upscale_engine") or "seedvr2_3b"),
                 "upscale_2x": bool(merged_params.get("upscale_2x", False)),
                 "interpolate_fps": interpolate_fps,
                 "crop_box": None,
@@ -2200,6 +2600,11 @@ class RenderQueueWorker:
         )
 
         if self.compiler is not None:
+            next_use_ltx_lora = (
+                await self._resolve_ltx_camera_lora_enabled(next_params_dict)
+                if engine_backend == LTX_BACKEND
+                else True
+            )
             next_compiled = self.compiler.compile_i2v(
                 shot=next_effective_shot,
                 preset=preset,
@@ -2207,6 +2612,7 @@ class RenderQueueWorker:
                 seed=next_seed,
                 start_frame_name=start_frame_name,
                 source_video_filename=source_video_filename,
+                use_ltx_camera_lora=next_use_ltx_lora,
             )
             next_workflow_hash = next_compiled.workflow_hash
             next_resolved = dict(next_compiled.resolved_params)

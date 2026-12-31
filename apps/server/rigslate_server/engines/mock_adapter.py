@@ -49,6 +49,9 @@ START_FRAME_STEPS = 4
 START_FRAME_PEAK_VRAM_MB = 4608
 MMAUDIO_STEPS = 2
 MMAUDIO_PEAK_VRAM_MB = 3072
+SEEDVR2_STEPS = 2
+SEEDVR2_PEAK_VRAM_MB = 4096
+_SEEDVR2_NODE_TYPES: frozenset[str] = frozenset({"SeedVR2Conditioning", "SeedVR2Preprocess"})
 MAX_CHARACTER_INSETS = 4
 VALID_INTERPOLATION_FPS = frozenset({0, 24, 48, 60})
 _AMBIENT_CHORD_ROOTS_HZ: tuple[float, ...] = (110.0, 130.81, 146.83, 164.81)
@@ -195,6 +198,16 @@ class _MMAudioMeta:
     duration_sec: float
     seed: int
     prompt: str
+    simulate_oom: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _SeedVR2Meta:
+    width: int
+    height: int
+    fps: int
+    video_filename: str | None
+    seed: int
     simulate_oom: bool
 
 
@@ -518,6 +531,87 @@ def _is_mmaudio_graph(graph: dict[str, Any], meta: dict[str, Any]) -> bool:
         if node.get("class_type") == "MMAudioSampler":
             return True
     return False
+
+
+def _is_seedvr2_graph(graph: dict[str, Any], meta: dict[str, Any]) -> bool:
+    if meta.get("kind") == "seedvr2_upscale" or meta.get("job_kind") == "seedvr2_upscale":
+        return True
+    for key, node in graph.items():
+        if str(key).startswith("_") or not isinstance(node, dict):
+            continue
+        if node.get("class_type") in _SEEDVR2_NODE_TYPES:
+            return True
+    return False
+
+
+def _extract_seedvr2_meta(graph: dict[str, Any], meta: dict[str, Any]) -> _SeedVR2Meta:
+    scale_inputs: dict[str, Any] = {}
+    node_2 = graph.get("2")
+    if isinstance(node_2, dict) and isinstance(node_2.get("inputs"), dict):
+        scale_inputs = node_2["inputs"]
+    else:
+        for key, node in graph.items():
+            if str(key).startswith("_") or not isinstance(node, dict):
+                continue
+            if node.get("class_type") == "ImageScale" and isinstance(node.get("inputs"), dict):
+                scale_inputs = node["inputs"]
+                break
+
+    combine_inputs: dict[str, Any] = {}
+    node_13 = graph.get("13")
+    if isinstance(node_13, dict) and isinstance(node_13.get("inputs"), dict):
+        combine_inputs = node_13["inputs"]
+    else:
+        for key, node in graph.items():
+            if str(key).startswith("_") or not isinstance(node, dict):
+                continue
+            if node.get("class_type") == "VHS_VideoCombine" and isinstance(
+                node.get("inputs"), dict
+            ):
+                combine_inputs = node["inputs"]
+                break
+
+    sampler_inputs: dict[str, Any] = {}
+    node_9 = graph.get("9")
+    if isinstance(node_9, dict) and isinstance(node_9.get("inputs"), dict):
+        sampler_inputs = node_9["inputs"]
+
+    raw_width = scale_inputs.get("width")
+    if raw_width is None:
+        raw_width = meta.get("width")
+    raw_height = scale_inputs.get("height")
+    if raw_height is None:
+        raw_height = meta.get("height")
+    width = _clamp_even_dimension(raw_width, 1920)
+    height = _clamp_even_dimension(raw_height, 1080)
+
+    raw_fps = combine_inputs.get("frame_rate")
+    if raw_fps is None:
+        raw_fps = meta.get("fps")
+    fps = _parse_fps(raw_fps, 24)
+
+    raw_video: str | None = None
+    node_1 = graph.get("1")
+    if isinstance(node_1, dict) and isinstance(node_1.get("inputs"), dict):
+        candidate = node_1["inputs"].get("video")
+        if isinstance(candidate, str) and candidate.strip():
+            raw_video = candidate.strip()
+    if raw_video is None:
+        raw_video = _find_source_video_ref(graph, meta)
+
+    raw_seed = sampler_inputs.get("seed")
+    if raw_seed is None:
+        raw_seed = meta.get("seed")
+    seed = _parse_int(raw_seed, 42)
+    simulate_oom = bool(meta.get("simulate_oom", False))
+    return _SeedVR2Meta(
+        width=width,
+        height=height,
+        fps=fps,
+        video_filename=raw_video,
+        seed=seed,
+        simulate_oom=simulate_oom,
+    )
 
 
 def _extract_mmaudio_meta(graph: dict[str, Any], meta: dict[str, Any]) -> _MMAudioMeta:
@@ -2604,6 +2698,230 @@ class MockEngineAdapter:
             peak_vram_mb=MMAUDIO_PEAK_VRAM_MB,
         )
 
+    async def _synthesize_seedvr2_mp4(
+        self,
+        prompt_id: str,
+        meta: _SeedVR2Meta,
+        cancel_event: asyncio.Event,
+    ) -> Path | None:
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin is None:
+            raise EngineUnavailableError(
+                "FFmpeg binary is required for mock SeedVR2 upscaling but was not found on PATH.",
+                error_code="FFMPEG_MISSING",
+                primary_action="Install FFmpeg",
+            )
+
+        await asyncio.to_thread(_ensure_dir, self._outputs_dir)
+        output_path = self._outputs_dir / f"seedvr2_{prompt_id}.mp4"
+        tmp_path = self._outputs_dir / f".seedvr2_{prompt_id}.{uuid.uuid4().hex}.tmp.mp4"
+        input_video_path = await self._resolve_media_file(meta.video_filename)
+
+        encoded = False
+        if input_video_path is not None:
+            # Output video-only (-an) matching real SeedVR2 so worker audio remux is exercised.
+            scale_args: list[str] = [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(input_video_path),
+                "-map",
+                "0:v:0",
+                "-an",
+                "-vf",
+                f"scale={meta.width}:{meta.height}:flags=lanczos,fps={meta.fps},setsar=1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "21",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+                str(tmp_path),
+            ]
+            returncode, stderr_text = await self._run_ffmpeg(prompt_id, scale_args, cancel_event)
+            if cancel_event.is_set():
+                await asyncio.to_thread(_unlink_if_exists, tmp_path)
+                return None
+            if returncode == 0:
+                encoded = True
+            else:
+                logger.warning(
+                    "Falling back to synthetic SeedVR2 test video after input upscale failed",
+                    extra={
+                        "prompt_id": prompt_id,
+                        "path": str(input_video_path),
+                        "stderr": stderr_text,
+                    },
+                )
+                await asyncio.to_thread(_unlink_if_exists, tmp_path)
+
+        if not encoded:
+            synth_args: list[str] = [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"testsrc2=size={meta.width}x{meta.height}:rate={meta.fps}",
+                "-t",
+                f"{DEFAULT_DURATION_SEC:.3f}",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "21",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+                str(tmp_path),
+            ]
+            returncode, stderr_text = await self._run_ffmpeg(prompt_id, synth_args, cancel_event)
+            if cancel_event.is_set():
+                await asyncio.to_thread(_unlink_if_exists, tmp_path)
+                return None
+            if returncode != 0:
+                await asyncio.to_thread(_unlink_if_exists, tmp_path)
+                raise RuntimeError(
+                    f"FFmpeg SeedVR2 synthesis failed (exit {returncode}): {stderr_text}"
+                )
+
+        await asyncio.to_thread(_replace_file, tmp_path, output_path)
+        return output_path
+
+    async def _stream_seedvr2_events(
+        self,
+        prompt_id: str,
+        graph: dict[str, Any],
+        meta_dict: dict[str, Any],
+        cancel_event: asyncio.Event,
+    ) -> AsyncIterator[EngineEvent]:
+        meta = _extract_seedvr2_meta(graph, meta_dict)
+        total_steps = SEEDVR2_STEPS
+        oom_step = min(2, total_steps)
+
+        yield EngineEvent(
+            kind="stage",
+            stage="upscaling_seedvr2",
+            step=0,
+            total_steps=total_steps,
+        )
+
+        for step in range(1, total_steps + 1):
+            if cancel_event.is_set():
+                yield EngineEvent(
+                    kind="error",
+                    stage="upscaling_seedvr2",
+                    step=step - 1,
+                    total_steps=total_steps,
+                    error_code="CANCELLED",
+                    error_message="SeedVR2 upscaling interrupted by user.",
+                )
+                return
+
+            if meta.simulate_oom and step == oom_step:
+                yield EngineEvent(
+                    kind="error",
+                    stage="upscaling_seedvr2",
+                    step=step,
+                    total_steps=total_steps,
+                    error_code="CUDA_OOM",
+                    error_message="CUDA out of memory during SeedVR2 video upscaling.",
+                )
+                return
+
+            if await _wait_step_or_cancel(cancel_event, self.step_delay_sec):
+                yield EngineEvent(
+                    kind="error",
+                    stage="upscaling_seedvr2",
+                    step=step - 1,
+                    total_steps=total_steps,
+                    error_code="CANCELLED",
+                    error_message="SeedVR2 upscaling interrupted by user.",
+                )
+                return
+
+            yield EngineEvent(
+                kind="progress",
+                stage="upscaling_seedvr2",
+                step=step,
+                total_steps=total_steps,
+            )
+
+        if cancel_event.is_set():
+            yield EngineEvent(
+                kind="error",
+                stage="upscaling_seedvr2",
+                step=total_steps,
+                total_steps=total_steps,
+                error_code="CANCELLED",
+                error_message="SeedVR2 upscaling interrupted by user.",
+            )
+            return
+
+        try:
+            mp4_path = await self._synthesize_seedvr2_mp4(prompt_id, meta, cancel_event)
+        except EngineUnavailableError as exc:
+            yield EngineEvent(
+                kind="error",
+                stage="upscaling_seedvr2",
+                step=total_steps,
+                total_steps=total_steps,
+                error_code=exc.error_code,
+                error_message=exc.message,
+            )
+            return
+        except RuntimeError as exc:
+            yield EngineEvent(
+                kind="error",
+                stage="upscaling_seedvr2",
+                step=total_steps,
+                total_steps=total_steps,
+                error_code="UPSCALE_FAILED",
+                error_message=str(exc),
+            )
+            return
+
+        if mp4_path is None or cancel_event.is_set():
+            yield EngineEvent(
+                kind="error",
+                stage="upscaling_seedvr2",
+                step=total_steps,
+                total_steps=total_steps,
+                error_code="CANCELLED",
+                error_message="SeedVR2 upscaling interrupted by user.",
+            )
+            return
+
+        yield EngineEvent(
+            kind="completed",
+            stage="completed",
+            step=total_steps,
+            total_steps=total_steps,
+            output_ref=OutputRef(
+                filename=mp4_path.name,
+                kind="output",
+                local_path=str(mp4_path),
+            ),
+            peak_vram_mb=SEEDVR2_PEAK_VRAM_MB,
+        )
+
     async def stream_events(self, prompt_id: str) -> AsyncIterator[EngineEvent]:
         graph = self.submitted_graphs.get(prompt_id)
         if graph is None:
@@ -2625,6 +2943,16 @@ class MockEngineAdapter:
 
             if _is_mmaudio_graph(graph, meta_dict):
                 async for event in self._stream_mmaudio_events(
+                    prompt_id,
+                    graph,
+                    meta_dict,
+                    cancel_event,
+                ):
+                    yield event
+                return
+
+            if _is_seedvr2_graph(graph, meta_dict):
+                async for event in self._stream_seedvr2_events(
                     prompt_id,
                     graph,
                     meta_dict,

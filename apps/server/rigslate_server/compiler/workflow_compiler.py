@@ -13,9 +13,10 @@ from typing import Any, ClassVar, Literal, TypeAlias
 
 from pydantic import BaseModel, Field
 
+from rigslate_server.config import resolve_repo_root
 from rigslate_server.errors import RequestValidationError, RigSlateError
 from rigslate_server.media.ffmpeg import clamp_wan_frame_count, snap_to_stride
-from rigslate_server.schemas import HardwareTierId
+from rigslate_server.schemas import HardwareTierId, OutputResolution, UpscaleEngine
 from rigslate_server.security import assert_within_root, validate_weight_filename
 
 FP8_TEMPLATE_NAME = "wan22_i2v_fp8.json"
@@ -23,6 +24,7 @@ GGUF_TEMPLATE_NAME = "wan22_i2v_gguf.json"
 WAN21_TEMPLATE_NAME = "wan21_i2v_fp8.json"
 LTX_TEMPLATE_NAME = "ltx_i2v_fast.json"
 MMAUDIO_TEMPLATE_NAME = "mmaudio_v2a.json"
+SEEDVR2_TEMPLATE_NAME = "upscale_seedvr2.json"
 UNI3C_TEMPLATE_NAME = "uni3c_3dcam.json"
 RECAMMASTER_TEMPLATE_NAME = "recammaster_v2v.json"
 FLUX_STARTFRAME_TEMPLATE = "startframe_flux_schnell.json"
@@ -90,6 +92,74 @@ LTX_MODEL_ID = LTX_FP8_MODEL_ID
 LTX_MODEL_FILENAME = LTX_FP8_FILENAME
 LTX_UPSCALER_MODEL_ID = "ltx23_spatial_upscaler_x2"
 LTX_UPSCALER_FILENAME = "ltx-2.3-spatial-upscaler-x2-1.1.safetensors"
+LTX_CAMERA_LORA_MODEL_ID = "ltx23_camera_controls_lora"
+LTX_CAMERA_LORA_FILENAME = "camera-controls-ltx-2.3.safetensors"
+LTX_CAMERA_LORA_MIN_STRENGTH = 0.2
+LTX_CAMERA_LORA_MAX_STRENGTH = 1.2
+LTX_CAMERA_TRIGGER_BY_PRESET: dict[str, str] = {
+    "dolly_push_in": "the camera zooms in",
+    "slow_push_in": "the camera zooms in",
+    "crash_zoom_in": "the camera zooms in",
+    "dolly_zoom_vertigo": "the camera zooms in",
+    "vertigo_dolly_zoom": "the camera zooms in",
+    "macro_push_in": "the camera zooms in",
+    "rack_focus_push": "the camera zooms in",
+    "follow_behind": "the camera zooms in",
+    "dolly_pull_out": "the camera zooms out",
+    "pull_back_reveal": "the camera zooms out",
+    "crash_zoom_out": "the camera zooms out",
+    "overhead_godseye": "the camera zooms out",
+    "pan_left": "the camera pans to the left",
+    "truck_left": "the camera pans to the left",
+    "whip_pan_left": "the camera pans to the left",
+    "arc_orbit_left": "the camera pans to the left",
+    "orbit_360_left": "the camera pans to the left",
+    "orbit_cw_180": "the camera pans to the left",
+    "orbit_360_hero": "the camera pans to the left",
+    "bullet_time_freeze": "the camera pans to the left",
+    "pan_right": "the camera pans to the right",
+    "truck_right": "the camera pans to the right",
+    "whip_pan_right": "the camera pans to the right",
+    "arc_orbit_right": "the camera pans to the right",
+    "orbit_360_right": "the camera pans to the right",
+    "orbit_ccw_180": "the camera pans to the right",
+    "crane_up_reveal": "the camera tilts up",
+    "tilt_up": "the camera tilts up",
+    "pedestal_up": "the camera tilts up",
+    "jib_up_reveal": "the camera tilts up",
+    "low_angle_rise": "the camera tilts up",
+    "low_arc_reveal": "the camera tilts up",
+    "crane_down_land": "the camera tilts down",
+    "tilt_down": "the camera tilts down",
+    "pedestal_down": "the camera tilts down",
+    "birds_eye_descend": "the camera tilts down",
+    "overhead_drop": "the camera tilts down",
+    "fpv_dive": "the camera tilts down",
+}
+
+SEEDVR2_3B_MODEL_ID = "seedvr2_3b_fp8"
+SEEDVR2_3B_FILENAME = "seedvr2_3b_fp8_e4m3fn.safetensors"
+SEEDVR2_7B_MODEL_ID = "seedvr2_7b_sharp_fp8"
+SEEDVR2_7B_FILENAME = "seedvr2_7b_sharp_fp8_e4m3fn.safetensors"
+SEEDVR2_VAE_MODEL_ID = "seedvr2_ema_vae_fp16"
+SEEDVR2_VAE_FILENAME = "seedvr2_ema_vae_fp16.safetensors"
+SEEDVR2_SIGNATURE_PREFIX = "seedvr2:"
+_SEEDVR2_LOW_VRAM_TIERS: frozenset[HardwareTierId] = frozenset({"tier_low_8g", "tier_mid_12g"})
+_SEEDVR2_HIGH_VRAM_TIERS: frozenset[HardwareTierId] = frozenset({"tier_std_16g", "tier_pro_24g"})
+_VALID_OUTPUT_RESOLUTIONS: frozenset[str] = frozenset({"480p", "720p", "1080p", "2k"})
+_VALID_UPSCALE_ENGINES: frozenset[str] = frozenset({"seedvr2_3b", "seedvr2_7b", "realesrgan"})
+_SEEDVR2_1080P_DIMS: dict[str, tuple[int, int]] = {
+    "16:9": (1920, 1080),
+    "9:16": (1080, 1920),
+    "1:1": (1080, 1080),
+    "2.39:1": (1920, 804),
+}
+_SEEDVR2_2K_DIMS: dict[str, tuple[int, int]] = {
+    "16:9": (2560, 1440),
+    "9:16": (1440, 2560),
+    "1:1": (1440, 1440),
+    "2.39:1": (2560, 1072),
+}
 LTX_STAGE1_SIGMAS = "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"
 LTX_STAGE2_SIGMAS = "0.909375, 0.725, 0.421875, 0.0"
 LTX_DEFAULT_IMG_COMPRESSION = 33
@@ -1074,6 +1144,94 @@ def _scale_dimensions_for_ceiling(
     return (target_w, target_h)
 
 
+def resolve_seedvr2_dimensions(
+    output_resolution: Literal["1080p", "2k"],
+    aspect_ratio: str,
+) -> tuple[int, int]:
+    """Resolve exact SeedVR2 target upscale dimensions for 1080p or 2K delivery."""
+    if output_resolution == "1080p":
+        table = _SEEDVR2_1080P_DIMS
+        max_long, max_short = 1920, 1080
+    elif output_resolution == "2k":
+        table = _SEEDVR2_2K_DIMS
+        max_long, max_short = 2560, 1440
+    else:
+        raise RequestValidationError(
+            f"Unsupported SeedVR2 output_resolution: {output_resolution!r}. "
+            "Expected '1080p' or '2k'."
+        )
+
+    cleaned_ratio = aspect_ratio.strip() if isinstance(aspect_ratio, str) else "16:9"
+    if cleaned_ratio in table:
+        return table[cleaned_ratio]
+
+    if ":" in cleaned_ratio:
+        w_part, _, h_part = cleaned_ratio.partition(":")
+        try:
+            ratio_w = float(w_part)
+            ratio_h = float(h_part)
+        except ValueError:
+            return table["16:9"]
+        if ratio_w > 0.0 and ratio_h > 0.0:
+            if ratio_w > ratio_h:
+                limit_w, limit_h = max_long, max_short
+            elif ratio_h > ratio_w:
+                limit_w, limit_h = max_short, max_long
+            else:
+                limit_w, limit_h = max_short, max_short
+            scale = min(limit_w / ratio_w, limit_h / ratio_h)
+            snapped_w = min(limit_w, snap_to_stride(round(ratio_w * scale), 4))
+            snapped_h = min(limit_h, snap_to_stride(round(ratio_h * scale), 4))
+            return (snapped_w, snapped_h)
+
+    return table["16:9"]
+
+
+def _resolve_output_resolution(raw_value: Any) -> OutputResolution | None:
+    if raw_value is None:
+        return None
+    if not isinstance(raw_value, str):
+        raise RequestValidationError(
+            f"Unsupported output_resolution value: {raw_value!r}. "
+            "Expected one of: 480p, 720p, 1080p, 2k."
+        )
+    cleaned = raw_value.strip().lower()
+    if not cleaned:
+        return None
+    if cleaned == "480p":
+        return "480p"
+    if cleaned == "720p":
+        return "720p"
+    if cleaned == "1080p":
+        return "1080p"
+    if cleaned == "2k":
+        return "2k"
+    raise RequestValidationError(
+        f"Unsupported output_resolution value: '{cleaned}'. Expected one of: 480p, 720p, 1080p, 2k."
+    )
+
+
+def _resolve_upscale_engine(raw_value: Any) -> UpscaleEngine:
+    if raw_value is None:
+        return "seedvr2_3b"
+    if not isinstance(raw_value, str):
+        raise RequestValidationError(
+            f"Unsupported upscale_engine value: {raw_value!r}. "
+            "Expected one of: seedvr2_3b, seedvr2_7b, realesrgan."
+        )
+    cleaned = raw_value.strip().lower()
+    if not cleaned or cleaned == "seedvr2_3b":
+        return "seedvr2_3b"
+    if cleaned == "seedvr2_7b":
+        return "seedvr2_7b"
+    if cleaned == "realesrgan":
+        return "realesrgan"
+    raise RequestValidationError(
+        f"Unsupported upscale_engine value: '{cleaned}'. "
+        "Expected one of: seedvr2_3b, seedvr2_7b, realesrgan."
+    )
+
+
 def _resolve_dimensions_for_tier(
     *,
     aspect_ratio: str,
@@ -1081,9 +1239,12 @@ def _resolve_dimensions_for_tier(
     stride: int,
     raw_width: Any,
     raw_height: Any,
+    output_resolution: OutputResolution | None = None,
 ) -> tuple[int, int]:
-    aligned_long = (spec.max_long // stride) * stride
-    aligned_short = (spec.max_short // stride) * stride
+    max_long = min(spec.max_long, 832) if output_resolution == "480p" else spec.max_long
+    max_short = min(spec.max_short, 480) if output_resolution == "480p" else spec.max_short
+    aligned_long = (max_long // stride) * stride
+    aligned_short = (max_short // stride) * stride
 
     if (
         isinstance(raw_width, int)
@@ -1106,12 +1267,12 @@ def _resolve_dimensions_for_tier(
         return _scale_dimensions_for_ceiling(
             raw_width,
             raw_height,
-            max_long=spec.max_long,
-            max_short=spec.max_short,
+            max_long=max_long,
+            max_short=max_short,
             stride=stride,
         )
 
-    is_high_tier = spec.max_long >= 1280
+    is_high_tier = max_long >= 1280
     if stride == 32:
         table = _LTX_HIGH_DIMS if is_high_tier else _LTX_LOW_DIMS
     else:
@@ -1791,6 +1952,7 @@ class WorkflowCompiler:
     WAN21_TEMPLATE_NAME: ClassVar[str] = WAN21_TEMPLATE_NAME
     LTX_TEMPLATE_NAME: ClassVar[str] = LTX_TEMPLATE_NAME
     MMAUDIO_TEMPLATE_NAME: ClassVar[str] = MMAUDIO_TEMPLATE_NAME
+    SEEDVR2_TEMPLATE_NAME: ClassVar[str] = SEEDVR2_TEMPLATE_NAME
     UNI3C_TEMPLATE_NAME: ClassVar[str] = UNI3C_TEMPLATE_NAME
     RECAMMASTER_TEMPLATE_NAME: ClassVar[str] = RECAMMASTER_TEMPLATE_NAME
     FLUX_STARTFRAME_TEMPLATE: ClassVar[str] = FLUX_STARTFRAME_TEMPLATE
@@ -1888,6 +2050,7 @@ class WorkflowCompiler:
         seed: int,
         start_frame_name: str | None,
         source_video_filename: str | None = None,
+        use_ltx_camera_lora: bool = True,
     ) -> CompiledWorkflow:
         """Compile a shot, camera preset, and hardware tier into a video ComfyUI graph."""
         spec = _TIER_SPECS.get(tier)
@@ -1903,6 +2066,18 @@ class WorkflowCompiler:
         if engine_backend not in _VALID_ENGINE_BACKENDS:
             raise RequestValidationError(f"Unsupported engine backend: '{engine_backend}'.")
 
+        output_resolution = _resolve_output_resolution(params.get("output_resolution"))
+        upscale_engine = _resolve_upscale_engine(params.get("upscale_engine"))
+        if (
+            output_resolution == "2k"
+            and upscale_engine != "realesrgan"
+            and tier in _SEEDVR2_LOW_VRAM_TIERS
+        ):
+            raise RequestValidationError(
+                "2K (2560x1440) SeedVR2 upscaling requires a 16 GB+ GPU tier "
+                "(tier_std_16g or tier_pro_24g). Use 1080p with seedvr2_3b on 8 to 12 GB GPUs."
+            )
+
         stride = _stride_for_backend(engine_backend)
         aspect_ratio = str(params.get("aspect_ratio") or "16:9")
         width, height = _resolve_dimensions_for_tier(
@@ -1911,6 +2086,7 @@ class WorkflowCompiler:
             stride=stride,
             raw_width=params.get("width"),
             raw_height=params.get("height"),
+            output_resolution=output_resolution,
         )
 
         default_duration = _as_int(defaults.get("duration_sec"), 5)
@@ -1998,7 +2174,7 @@ class WorkflowCompiler:
         tiled_vae_encode = False
 
         if engine_backend == "wan21_i2v":
-            return self._compile_wan21_i2v(
+            compiled_wan21 = self._compile_wan21_i2v(
                 spec=spec,
                 tier=tier,
                 lora_spec=lora_spec,
@@ -2033,9 +2209,17 @@ class WorkflowCompiler:
                 enable_audio=enable_audio,
                 simulate_oom=simulate_oom,
             )
+            return self._attach_resolution_metadata(
+                compiled_wan21,
+                output_resolution=output_resolution,
+                upscale_engine=upscale_engine,
+            )
 
         if engine_backend == "ltx_i2v":
-            return self._compile_ltx_i2v(
+            effective_use_ltx_camera_lora = use_ltx_camera_lora and bool(
+                params.get("use_ltx_camera_lora", True)
+            )
+            compiled_ltx = self._compile_ltx_i2v(
                 spec=spec,
                 tier=tier,
                 visual_style=visual_style,
@@ -2068,10 +2252,16 @@ class WorkflowCompiler:
                 audio_cfg=audio_cfg,
                 enable_audio=enable_audio,
                 simulate_oom=simulate_oom,
+                use_ltx_camera_lora=effective_use_ltx_camera_lora,
+            )
+            return self._attach_resolution_metadata(
+                compiled_ltx,
+                output_resolution=output_resolution,
+                upscale_engine=upscale_engine,
             )
 
         if engine_backend == "uni3c_3dcam":
-            return self._compile_uni3c_3dcam(
+            compiled_uni3c = self._compile_uni3c_3dcam(
                 spec=spec,
                 tier=tier,
                 params=params,
@@ -2106,9 +2296,14 @@ class WorkflowCompiler:
                 enable_audio=enable_audio,
                 simulate_oom=simulate_oom,
             )
+            return self._attach_resolution_metadata(
+                compiled_uni3c,
+                output_resolution=output_resolution,
+                upscale_engine=upscale_engine,
+            )
 
         if engine_backend == "recammaster_v2v":
-            return self._compile_recammaster_v2v(
+            compiled_recam = self._compile_recammaster_v2v(
                 spec=spec,
                 tier=tier,
                 params=params,
@@ -2143,6 +2338,11 @@ class WorkflowCompiler:
                 audio_cfg=audio_cfg,
                 enable_audio=enable_audio,
                 simulate_oom=simulate_oom,
+            )
+            return self._attach_resolution_metadata(
+                compiled_recam,
+                output_resolution=output_resolution,
+                upscale_engine=upscale_engine,
             )
 
         use_distill_lora, steps, cfg = _resolve_sampling_config(spec, quality_mode)
@@ -2563,7 +2763,7 @@ class WorkflowCompiler:
             "simulate_oom": simulate_oom,
         }
 
-        return CompiledWorkflow(
+        compiled_wan22 = CompiledWorkflow(
             template_name=spec.template_name,
             graph=graph,
             workflow_hash=workflow_hash,
@@ -2571,6 +2771,26 @@ class WorkflowCompiler:
             required_model_ids=required_model_ids,
             model_signature=model_signature,
         )
+        return self._attach_resolution_metadata(
+            compiled_wan22,
+            output_resolution=output_resolution,
+            upscale_engine=upscale_engine,
+        )
+
+    @staticmethod
+    def _attach_resolution_metadata(
+        compiled: CompiledWorkflow,
+        *,
+        output_resolution: OutputResolution | None,
+        upscale_engine: UpscaleEngine,
+    ) -> CompiledWorkflow:
+        meta = compiled.graph.get("_meta")
+        if isinstance(meta, dict):
+            meta["output_resolution"] = output_resolution
+            meta["upscale_engine"] = upscale_engine
+        compiled.resolved_params["output_resolution"] = output_resolution
+        compiled.resolved_params["upscale_engine"] = upscale_engine
+        return compiled
 
     def _compile_wan21_i2v(
         self,
@@ -2954,6 +3174,7 @@ class WorkflowCompiler:
         audio_cfg: float,
         enable_audio: bool,
         simulate_oom: bool,
+        use_ltx_camera_lora: bool = True,
     ) -> CompiledWorkflow:
         steps = LTX_DISTILLED_STEPS
         cfg = LTX_DISTILLED_CFG
@@ -2976,7 +3197,6 @@ class WorkflowCompiler:
                 "_meta": {"title": "Load LTX-2.3 22B Distilled FP8 Checkpoint"},
             }
             graph.pop("18", None)
-            model_ref: list[Any] = ["1", 0]
             video_vae_ref: list[Any] = ["1", 2]
             text_encoder_device = spec.clip_device
             connectors_filename = LTX_FP8_FILENAME
@@ -3004,7 +3224,6 @@ class WorkflowCompiler:
                 },
                 "_meta": {"title": "Load LTX-2.3 Video VAE"},
             }
-            model_ref = ["1", 0]
             video_vae_ref = ["18", 0]
             text_encoder_device = "cpu"
             connectors_filename = LTX_CONNECTORS_FILENAME
@@ -3022,6 +3241,36 @@ class WorkflowCompiler:
             if use_ltx_native_audio:
                 required_model_ids.append(LTX_AUDIO_VAE_MODEL_ID)
 
+        ltx_camera_trigger = LTX_CAMERA_TRIGGER_BY_PRESET.get(preset_id)
+        ltx_camera_lora_applied = bool(use_ltx_camera_lora and ltx_camera_trigger is not None)
+        ltx_camera_lora_strength: float | None = None
+        ltx_camera_lora_filename: str | None = None
+        if ltx_camera_lora_applied and ltx_camera_trigger is not None:
+            ltx_camera_lora_strength = round(
+                min(
+                    LTX_CAMERA_LORA_MAX_STRENGTH,
+                    max(LTX_CAMERA_LORA_MIN_STRENGTH, requested_strength),
+                ),
+                2,
+            )
+            ltx_camera_lora_filename = LTX_CAMERA_LORA_FILENAME
+            graph["35"] = {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {
+                    "model": ["1", 0],
+                    "lora_name": LTX_CAMERA_LORA_FILENAME,
+                    "strength_model": ltx_camera_lora_strength,
+                },
+                "_meta": {"title": "LTX-2.3 Camera Controls LoRA"},
+            }
+            model_ref: list[Any] = ["35", 0]
+            if LTX_CAMERA_LORA_MODEL_ID not in required_model_ids:
+                required_model_ids.append(LTX_CAMERA_LORA_MODEL_ID)
+        else:
+            graph.pop("35", None)
+            model_ref = ["1", 0]
+            ltx_camera_trigger = None
+
         graph["2"] = {
             "class_type": "LTXAVTextEncoderLoader",
             "inputs": {
@@ -3033,6 +3282,15 @@ class WorkflowCompiler:
         }
 
         compiled_positive_prompt = positive_prompt
+        if (
+            ltx_camera_lora_applied
+            and ltx_camera_trigger is not None
+            and ltx_camera_trigger.lower() not in compiled_positive_prompt.lower()
+        ):
+            if compiled_positive_prompt:
+                compiled_positive_prompt = f"{ltx_camera_trigger}, {compiled_positive_prompt}"
+            else:
+                compiled_positive_prompt = ltx_camera_trigger
         if use_ltx_native_audio and audio_prompt:
             if compiled_positive_prompt:
                 compiled_positive_prompt = f"{compiled_positive_prompt}, audio: {audio_prompt}"
@@ -3365,6 +3623,7 @@ class WorkflowCompiler:
 
         audio_sig_tag = "ltx_native" if use_ltx_native_audio else "no_audio"
         audio_vae_tag = audio_vae_ckpt_name if use_ltx_native_audio else "no_audio_vae"
+        cam_lora_tag = LTX_CAMERA_LORA_FILENAME if ltx_camera_lora_applied else "no_cam_lora"
         base_signature = LTX_SIGNATURE_PREFIX + "|".join(
             (
                 LTX_TEMPLATE_NAME,
@@ -3376,6 +3635,7 @@ class WorkflowCompiler:
                 LTX_UPSCALER_FILENAME,
                 audio_vae_tag,
                 audio_sig_tag,
+                cam_lora_tag,
             )
         )
         model_signature = _append_post_render_signature(
@@ -3412,6 +3672,10 @@ class WorkflowCompiler:
             "seed": resolved_seed,
             "tiled_vae_decode": tiled_vae_decode,
             "tiled_vae_encode": tiled_vae_encode,
+            "ltx_camera_lora_applied": ltx_camera_lora_applied,
+            "ltx_camera_trigger": ltx_camera_trigger,
+            "ltx_camera_lora_filename": ltx_camera_lora_filename,
+            "ltx_camera_lora_strength": ltx_camera_lora_strength,
             "visual_style": visual_style,
             "subtle_film_grain": subtle_film_grain,
             "audio_mode": audio_mode,
@@ -3465,6 +3729,10 @@ class WorkflowCompiler:
             "teacache_enabled": False,
             "use_distill_lora": False,
             "distill_lora_name": None,
+            "ltx_camera_lora_applied": ltx_camera_lora_applied,
+            "ltx_camera_trigger": ltx_camera_trigger,
+            "ltx_camera_lora_filename": ltx_camera_lora_filename,
+            "ltx_camera_lora_strength": ltx_camera_lora_strength,
             "visual_style": visual_style,
             "subtle_film_grain": subtle_film_grain,
             "audio_mode": audio_mode,
@@ -4276,6 +4544,192 @@ class WorkflowCompiler:
             model_signature=model_signature,
         )
 
+    def compile_seedvr2_upscale(
+        self,
+        *,
+        video_filename: str,
+        output_resolution: Literal["1080p", "2k"],
+        tier_id: HardwareTierId,
+        aspect_ratio: str = "16:9",
+        fps: int = 24,
+        seed: int = 42,
+        upscale_engine: UpscaleEngine = "seedvr2_3b",
+        filename_prefix: str = "rigslate_seedvr2",
+        simulate_oom: bool = False,
+    ) -> CompiledWorkflow:
+        """Compile a SeedVR2 temporal-consistent 1080p or 2K video upscaling ComfyUI graph."""
+        if tier_id not in _TIER_SPECS:
+            raise RequestValidationError(f"Unsupported hardware tier profile: '{tier_id}'.")
+        if not isinstance(video_filename, str):
+            raise RequestValidationError("Video filename must be a string.")
+        cleaned_video = _validate_media_filename(video_filename, field_label="Video filename")
+
+        if not isinstance(filename_prefix, str):
+            raise RequestValidationError("Filename prefix must be a string.")
+        cleaned_prefix = _validate_media_filename(
+            filename_prefix,
+            field_label="Filename prefix",
+        )
+
+        if output_resolution not in ("1080p", "2k"):
+            raise RequestValidationError(
+                f"Unsupported SeedVR2 output_resolution: {output_resolution!r}. "
+                "Expected '1080p' or '2k'."
+            )
+
+        if output_resolution == "2k" and tier_id in _SEEDVR2_LOW_VRAM_TIERS:
+            raise RequestValidationError(
+                "2K (2560x1440) SeedVR2 upscaling requires a 16 GB+ GPU tier "
+                "(tier_std_16g or tier_pro_24g). Select 1080p with seedvr2_3b on "
+                "8 to 12 GB GPUs."
+            )
+
+        if upscale_engine not in ("seedvr2_3b", "seedvr2_7b"):
+            raise RequestValidationError(
+                f"Unsupported SeedVR2 upscale_engine: {upscale_engine!r}. "
+                "Expected 'seedvr2_3b' or 'seedvr2_7b'."
+            )
+
+        if isinstance(fps, bool):
+            raise RequestValidationError("SeedVR2 fps must be an integer.")
+        resolved_fps = max(8, min(60, int(fps)))
+
+        if isinstance(seed, bool):
+            raise RequestValidationError("SeedVR2 seed must be an integer.")
+        resolved_seed = max(0, int(seed))
+
+        if upscale_engine == "seedvr2_7b" and tier_id in _SEEDVR2_HIGH_VRAM_TIERS:
+            chosen_unet_filename = SEEDVR2_7B_FILENAME
+            chosen_unet_model_id = SEEDVR2_7B_MODEL_ID
+            effective_engine: Literal["seedvr2_3b", "seedvr2_7b"] = "seedvr2_7b"
+        else:
+            # Automatically fall back to SeedVR2 3B on 8 to 12 GB tiers for safe 1080p VRAM use.
+            chosen_unet_filename = SEEDVR2_3B_FILENAME
+            chosen_unet_model_id = SEEDVR2_3B_MODEL_ID
+            effective_engine = "seedvr2_3b"
+
+        width, height = resolve_seedvr2_dimensions(output_resolution, aspect_ratio)
+
+        graph = self._load_template(SEEDVR2_TEMPLATE_NAME)
+        required_nodes = ("1", "2", "4", "5", "9", "13")
+        missing_nodes = [
+            node_id
+            for node_id in required_nodes
+            if not isinstance(graph.get(node_id), dict)
+            or not isinstance(graph[node_id].get("inputs"), dict)
+        ]
+        if missing_nodes:
+            raise RigSlateError(
+                f"Workflow template '{SEEDVR2_TEMPLATE_NAME}' is missing required SeedVR2 nodes: "
+                f"{', '.join(missing_nodes)}.",
+                error_code="INVALID_WORKFLOW_TEMPLATE",
+                status_code=500,
+                primary_action="Inspect Engine Workflow Templates",
+            )
+
+        graph["1"]["inputs"]["video"] = cleaned_video
+        graph["2"]["inputs"]["width"] = width
+        graph["2"]["inputs"]["height"] = height
+        graph["4"]["inputs"]["vae_name"] = SEEDVR2_VAE_FILENAME
+        graph["5"]["inputs"]["unet_name"] = chosen_unet_filename
+        graph["9"]["inputs"]["seed"] = resolved_seed
+        graph["13"]["inputs"]["frame_rate"] = resolved_fps
+        graph["13"]["inputs"]["filename_prefix"] = cleaned_prefix
+
+        required_model_ids: list[str] = [SEEDVR2_VAE_MODEL_ID, chosen_unet_model_id]
+
+        # Distinct prefix forces ComfyUI /free eviction between video/audio models and SeedVR2.
+        model_signature = SEEDVR2_SIGNATURE_PREFIX + "|".join(
+            (
+                SEEDVR2_TEMPLATE_NAME,
+                chosen_unet_filename,
+                SEEDVR2_VAE_FILENAME,
+                output_resolution,
+            )
+        )
+
+        workflow_hash = _compute_workflow_hash(graph)
+
+        graph["_meta"] = {
+            "kind": "seedvr2_upscale",
+            "compiler_version": "1.0",
+            "template_name": SEEDVR2_TEMPLATE_NAME,
+            "tier_profile": tier_id,
+            "video_filename": cleaned_video,
+            "output_resolution": output_resolution,
+            "upscale_engine": effective_engine,
+            "requested_upscale_engine": upscale_engine,
+            "seedvr2_model_id": chosen_unet_model_id,
+            "seedvr2_unet_filename": chosen_unet_filename,
+            "seedvr2_vae_filename": SEEDVR2_VAE_FILENAME,
+            "aspect_ratio": aspect_ratio,
+            "width": width,
+            "height": height,
+            "fps": resolved_fps,
+            "seed": resolved_seed,
+            "filename_prefix": cleaned_prefix,
+            "color_correction_method": "lab",
+            "simulate_oom": simulate_oom,
+        }
+
+        resolved_params: dict[str, Any] = {
+            "kind": "seedvr2_upscale",
+            "template_name": SEEDVR2_TEMPLATE_NAME,
+            "tier_profile": tier_id,
+            "model_signature": model_signature,
+            "required_model_ids": list(required_model_ids),
+            "video_filename": cleaned_video,
+            "output_resolution": output_resolution,
+            "upscale_engine": effective_engine,
+            "requested_upscale_engine": upscale_engine,
+            "seedvr2_fallback_applied": effective_engine != upscale_engine,
+            "seedvr2_model_id": chosen_unet_model_id,
+            "seedvr2_unet_filename": chosen_unet_filename,
+            "seedvr2_vae_filename": SEEDVR2_VAE_FILENAME,
+            "aspect_ratio": aspect_ratio,
+            "width": width,
+            "height": height,
+            "fps": resolved_fps,
+            "seed": resolved_seed,
+            "filename_prefix": cleaned_prefix,
+            "color_correction_method": "lab",
+            "simulate_oom": simulate_oom,
+        }
+
+        return CompiledWorkflow(
+            template_name=SEEDVR2_TEMPLATE_NAME,
+            graph=graph,
+            workflow_hash=workflow_hash,
+            resolved_params=resolved_params,
+            required_model_ids=required_model_ids,
+            model_signature=model_signature,
+        )
+
+    def compile_seedvr2_upscale_workflow(
+        self,
+        video_filename: str,
+        output_resolution: Literal["1080p", "2k"],
+        tier_id: HardwareTierId,
+        aspect_ratio: str = "16:9",
+        fps: int = 24,
+        seed: int = 42,
+        upscale_engine: UpscaleEngine = "seedvr2_3b",
+        filename_prefix: str = "rigslate_seedvr2",
+        simulate_oom: bool = False,
+    ) -> CompiledWorkflow:
+        """Alias delegating to compile_seedvr2_upscale with positional or keyword args."""
+        return self.compile_seedvr2_upscale(
+            video_filename=video_filename,
+            output_resolution=output_resolution,
+            tier_id=tier_id,
+            aspect_ratio=aspect_ratio,
+            fps=fps,
+            seed=seed,
+            upscale_engine=upscale_engine,
+            filename_prefix=filename_prefix,
+            simulate_oom=simulate_oom,
+        )
+
     def compile_start_frame(
         self,
         *,
@@ -4620,3 +5074,35 @@ class WorkflowCompiler:
             required_model_ids=required_model_ids,
             model_signature=model_signature,
         )
+
+
+def compile_seedvr2_upscale_workflow(
+    video_filename: str,
+    output_resolution: Literal["1080p", "2k"],
+    tier_id: HardwareTierId,
+    aspect_ratio: str = "16:9",
+    fps: int = 24,
+    seed: int = 42,
+    upscale_engine: UpscaleEngine = "seedvr2_3b",
+    filename_prefix: str = "rigslate_seedvr2",
+    workflows_dir: Path | None = None,
+    simulate_oom: bool = False,
+) -> CompiledWorkflow:
+    """Compile a SeedVR2 video upscaling workflow using the specified or default templates dir."""
+    resolved_dir = (
+        Path(workflows_dir)
+        if workflows_dir is not None
+        else resolve_repo_root() / "engine" / "workflows"
+    )
+    compiler = WorkflowCompiler(resolved_dir)
+    return compiler.compile_seedvr2_upscale(
+        video_filename=video_filename,
+        output_resolution=output_resolution,
+        tier_id=tier_id,
+        aspect_ratio=aspect_ratio,
+        fps=fps,
+        seed=seed,
+        upscale_engine=upscale_engine,
+        filename_prefix=filename_prefix,
+        simulate_oom=simulate_oom,
+    )

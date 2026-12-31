@@ -23,7 +23,7 @@ Third-party model weights, camera LoRAs, and external runtime engines are **not*
 
 Every entry in `registry/models.json` is verified against the following policy before inclusion:
 
-- **Ungated access (`requires_auth: false`):** All 57 catalog entries are publicly downloadable from Hugging Face without user accounts, API tokens, or gated access requests.
+- **Ungated access (`requires_auth: false`):** All 61 catalog entries are publicly downloadable from Hugging Face without user accounts, API tokens, or gated access requests.
 - **Safe tensor serialization:** Only `.safetensors` and `.gguf` files are included. Pickle-based checkpoint formats (`.ckpt`, `.pt`, `.pth`, `.bin`) are excluded.
 - **Pinned integrity:** Every entry records an exact byte size, source repository URL, upstream license identifier, and SHA-256 digest displayed in the Model Manager before download.
 
@@ -35,8 +35,9 @@ Every entry in `registry/models.json` is verified against the following policy b
 | UMT5-XXL | Multilingual text encoder (GGUF Q4_K_M and FP8 E4M3FN) | 2 | `Apache-2.0` | `false` |
 | CLIP Vision H | Reference frame visual encoder for I2V and identity conditioning | 1 | `Apache-2.0` | `false` |
 | LightX2V | Step-distillation LoRAs (4-step High/Low-Noise Lightning and compact Rank 32) | 3 | `Apache-2.0` | `false` |
-| Camera Motion LoRAs | 24 preset directional camera motion adapters (Wan I2V) | 24 | `Apache-2.0` (21) / `MIT` (3) | `false` |
+| Camera Motion LoRAs | 24 Wan I2V directional presets + 1 LTX-2.3 Camera Controls LoRA | 25 | `Apache-2.0` (21) / `MIT` (3) / `OpenRAIL++` (1) | `false` |
 | LTX-2.3 | Rapid distilled joint audio-video backbone (FP8 / GGUF Q4_K_M, Video/Audio VAEs, Connectors, 2x Spatial Latent Upscaler) | 6 | `LTX-Community-License` | `false` |
+| SeedVR2 | Temporal-stable 1080p and 2K video upscaler (3B FP8, 7B Sharp FP8, EMA Video VAE FP16) | 3 | `Apache-2.0` | `false` |
 | Gemma 3 12B IT | Multilingual text encoder for LTX-2.3 joint audio-video conditioning (FP8) | 1 | `Gemma-Terms-of-Use` | `false` |
 | MMAudio 44k v2 | Universal video-to-audio Foley/SFX synthesizer (DiT, Audio VAE, Synchformer, DFN5B CLIP) | 4 | `MIT` | `false` |
 | FLUX.1-schnell | Local start-frame text-to-image generator (FP8) | 1 | `Apache-2.0` | `false` |
@@ -48,11 +49,11 @@ Every entry in `registry/models.json` is verified against the following policy b
 | Real-ESRGAN | Optional 4x spatial upscaler (`RealESRGAN_x4plus`) | 1 | `BSD-3-Clause` | `false` |
 | RIFE v4 | Optional frame interpolation network (24/48/60 fps) | 1 | `MIT` | `false` |
 
-> Note on community-licensed weights: Models distributed under `LTX-Community-License` (`ltx23_distilled_fp8`, `ltx23_distilled_gguf_q4_k_m`, `ltx23_distilled_video_vae`, `ltx23_distilled_audio_vae`, `ltx23_distilled_embeddings_connectors`, `ltx23_spatial_upscaler_x2`), `Gemma-Terms-of-Use` (`gemma_3_12b_it_fp8_scaled`), `OpenRAIL++` (`sdxl_turbo_fp16`), and `CreativeML-OpenRAIL++-M` (`realvisxl_v5_fp16`) carry additional use or commercial terms defined by their upstream publishers. Review the license file in the corresponding Hugging Face repository before deploying those optional models in commercial workflows.
+> Note on community-licensed weights: Models distributed under `LTX-Community-License` (`ltx23_distilled_fp8`, `ltx23_distilled_gguf_q4_k_m`, `ltx23_distilled_video_vae`, `ltx23_distilled_audio_vae`, `ltx23_distilled_embeddings_connectors`, `ltx23_spatial_upscaler_x2`), `Gemma-Terms-of-Use` (`gemma_3_12b_it_fp8_scaled`), `OpenRAIL++` (`sdxl_turbo_fp16`, `ltx23_camera_controls_lora`), and `CreativeML-OpenRAIL++-M` (`realvisxl_v5_fp16`) carry additional use or commercial terms defined by their upstream publishers. Review the license file in the corresponding Hugging Face repository before deploying those optional models in commercial workflows.
 
 ### Complete Registry Entry Matrix (`registry/models.json`)
 
-All 57 entries listed below have `requires_auth: false`.
+All 61 entries listed below have `requires_auth: false`.
 
 | `model_id` | Kind | Display Name | Upstream Repository (`repo_id`) | License | `requires_auth` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -113,6 +114,10 @@ All 57 entries listed below have `requires_auth: false`.
 | `wan_cam_dutch_roll_v1` | `camera_lora` | Camera LoRA: Dutch Roll Tilt | `Muapi/camerarotation-wan2.1-i2v-720p` | `Apache-2.0` | `false` |
 | `wan_cam_bullet_time_v1` | `camera_lora` | Camera LoRA: Bullet-Time Orbit | `Muapi/matrix-bullet-time-camera-effect-wan2.1-i2v-lora` | `Apache-2.0` | `false` |
 | `wan_cam_rack_focus_v1` | `camera_lora` | Camera LoRA: Slow Push + Rack Focus | `AhsanHareem/wan-dolly-in-lora` | `MIT` | `false` |
+| `seedvr2_3b_fp8` | `upscaler` | SeedVR2 3B Video Upscaler (FP8 E4M3FN) | `Comfy-Org/SeedVR2` | `Apache-2.0` | `false` |
+| `seedvr2_7b_sharp_fp8` | `upscaler` | SeedVR2 7B Sharp Video Upscaler (FP8 E4M3FN) | `Comfy-Org/SeedVR2` | `Apache-2.0` | `false` |
+| `seedvr2_ema_vae_fp16` | `vae` | SeedVR2 EMA Video VAE (FP16) | `Comfy-Org/SeedVR2` | `Apache-2.0` | `false` |
+| `ltx23_camera_controls_lora` | `camera_lora` | LTX-2.3 Camera Controls LoRA | `Muapi/camera-controls-ltx-2.3` | `OpenRAIL++` | `false` |
 
 ## Out-of-Process Runtime Dependencies
 

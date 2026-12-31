@@ -27,6 +27,8 @@ from fastapi.responses import Response
 from rigslate_server.compiler.workflow_compiler import (
     LTX_AUDIO_VAE_FILENAME,
     LTX_AUDIO_VAE_MODEL_ID,
+    LTX_CAMERA_LORA_FILENAME,
+    LTX_CAMERA_LORA_MODEL_ID,
     LTX_CONNECTORS_FILENAME,
     LTX_CONNECTORS_MODEL_ID,
     LTX_DEFAULT_IMG_COMPRESSION,
@@ -665,6 +667,7 @@ def test_compile_ltx_i2v_all_tiers_start_frame_and_audio_modes(
             LTX_FP8_MODEL_ID,
             LTX_TEXT_ENCODER_MODEL_ID,
             LTX_UPSCALER_MODEL_ID,
+            LTX_CAMERA_LORA_MODEL_ID,
         ]
     else:
         assert graph["1"]["class_type"] == "UnetLoaderGGUF"
@@ -687,7 +690,15 @@ def test_compile_ltx_i2v_all_tiers_start_frame_and_audio_modes(
         ]
         if audio_mode == "ltx_native":
             expected_models.append(LTX_AUDIO_VAE_MODEL_ID)
+        expected_models.append(LTX_CAMERA_LORA_MODEL_ID)
         assert compiled.required_model_ids == expected_models
+
+    assert graph["35"]["class_type"] == "LoraLoaderModelOnly"
+    assert graph["35"]["inputs"]["model"] == ["1", 0]
+    assert graph["35"]["inputs"]["lora_name"] == LTX_CAMERA_LORA_FILENAME
+    assert compiled.resolved_params["ltx_camera_lora_applied"] is True
+    assert compiled.resolved_params["ltx_camera_trigger"] == "the camera zooms in"
+    assert "the camera zooms in" in graph["5"]["inputs"]["text"].lower()
 
     assert graph["20"]["class_type"] == "EmptyLTXVLatentVideo"
     assert graph["20"]["inputs"]["width"] == expected_stage1_dims[0]
@@ -725,7 +736,7 @@ def test_compile_ltx_i2v_all_tiers_start_frame_and_audio_modes(
     assert graph["23"]["class_type"] == "ManualSigmas"
     assert graph["23"]["inputs"]["sigmas"] == LTX_STAGE1_SIGMAS
     assert graph["24"]["class_type"] == "CFGGuider"
-    assert graph["24"]["inputs"]["model"] == ["1", 0]
+    assert graph["24"]["inputs"]["model"] == ["35", 0]
     assert graph["24"]["inputs"]["cfg"] == LTX_DISTILLED_CFG
     assert graph["9"]["class_type"] == "SamplerCustomAdvanced"
     assert graph["9"]["inputs"]["sigmas"] == ["23", 0]
@@ -743,7 +754,7 @@ def test_compile_ltx_i2v_all_tiers_start_frame_and_audio_modes(
     assert graph["31"]["class_type"] == "ManualSigmas"
     assert graph["31"]["inputs"]["sigmas"] == LTX_STAGE2_SIGMAS
     assert graph["32"]["class_type"] == "CFGGuider"
-    assert graph["32"]["inputs"]["model"] == ["1", 0]
+    assert graph["32"]["inputs"]["model"] == ["35", 0]
     assert graph["32"]["inputs"]["cfg"] == LTX_DISTILLED_CFG
     assert graph["33"]["class_type"] == "SamplerCustomAdvanced"
     assert graph["33"]["inputs"]["sigmas"] == ["31", 0]
@@ -793,6 +804,29 @@ def test_compile_ltx_i2v_all_tiers_start_frame_and_audio_modes(
         assert graph["33"]["inputs"]["latent_image"] == expected_stage2_video_latent
         assert graph["10"]["inputs"]["samples"] == ["33", 0]
         assert "audio" not in graph["11"]["inputs"]
+
+    bypass_compiled = compiler.compile_i2v(
+        shot=_make_shot(
+            params={
+                "engine_backend": "ltx_i2v",
+                "audio_mode": audio_mode,
+                "audio_prompt": "ocean waves crashing softly against pier pilings",
+                "duration_sec": 3,
+                "fps": 16,
+                "aspect_ratio": "16:9",
+            }
+        ),
+        preset=preset,
+        tier=tier,
+        seed=812,
+        start_frame_name=start_frame_name,
+        use_ltx_camera_lora=False,
+    )
+    assert "35" not in bypass_compiled.graph
+    assert bypass_compiled.graph["24"]["inputs"]["model"] == ["1", 0]
+    assert bypass_compiled.graph["32"]["inputs"]["model"] == ["1", 0]
+    assert bypass_compiled.resolved_params["ltx_camera_lora_applied"] is False
+    assert LTX_CAMERA_LORA_MODEL_ID not in bypass_compiled.required_model_ids
 
 
 @pytest.mark.parametrize("engine_backend", _NON_LTX_BACKENDS)

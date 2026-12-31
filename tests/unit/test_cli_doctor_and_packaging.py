@@ -130,7 +130,7 @@ def test_build_doctor_report_and_markdown_redact_home_paths(repo_root: Path) -> 
     registry = report["registry"]
     assert isinstance(registry, dict)
     assert registry["presets_count"] == 24
-    assert registry["models_count"] == 57
+    assert registry["models_count"] == 61
     assert "errors" not in registry
     starter_packs = registry["starter_packs"]
     assert isinstance(starter_packs, list)
@@ -161,7 +161,7 @@ def test_build_doctor_report_and_markdown_redact_home_paths(repo_root: Path) -> 
     assert "### Registry" in markdown
     assert "### Paths (Redacted)" in markdown
     assert f"- **RigSlate Version:** {__version__}" in markdown
-    assert "- **Models:** 57" in markdown
+    assert "- **Models:** 61" in markdown
     assert "`tier_mid_12g`" in markdown
 
     serialized_json = json.dumps(report)
@@ -200,7 +200,7 @@ def test_cli_doctor_json_and_markdown_exit_zero(
     payload = json.loads(captured.out)
     assert isinstance(payload, dict)
     assert payload["rigslate_version"] == __version__
-    assert payload["registry"]["models_count"] == 57
+    assert payload["registry"]["models_count"] == 61
     assert len(payload["registry"]["starter_packs"]) == 4
     assert payload["hardware"]["active_tier"] == "tier_mid_12g"
     assert payload["engine"]["mode"] == "mock"
@@ -236,7 +236,7 @@ def test_cli_download_list_and_dry_run_validate_without_network(
     assert list_code == 0
     assert list_out.err == ""
     assert "RigSlate Ungated Model Catalog" in list_out.out
-    assert "Total Registered Models: 57" in list_out.out
+    assert "Total Registered Models: 61" in list_out.out
     for tier_id in EXPECTED_STARTER_PACK_TIERS:
         assert tier_id in list_out.out
 
@@ -453,13 +453,29 @@ def test_models_registry_is_fully_ungated_and_listed_in_third_party_licenses(
     models_data = json.loads((repo_root / "registry" / "models.json").read_text(encoding="utf-8"))
     models = models_data["models"]
     assert isinstance(models, list)
-    assert len(models) == 57
-    model_ids = {entry["model_id"] for entry in models}
+    assert len(models) == 61
+    models_by_id = {entry["model_id"]: entry for entry in models}
     assert {
         "wan_lightx2v_lightning_low_noise_lora",
         "ltx23_spatial_upscaler_x2",
         "realvisxl_v5_fp16",
-    }.issubset(model_ids)
+        "seedvr2_3b_fp8",
+        "seedvr2_7b_sharp_fp8",
+        "seedvr2_ema_vae_fp16",
+        "ltx23_camera_controls_lora",
+    }.issubset(models_by_id.keys())
+    expected_c5_sizes = {
+        "seedvr2_3b_fp8": 3392794232,
+        "seedvr2_7b_sharp_fp8": 8240979248,
+        "seedvr2_ema_vae_fp16": 501324814,
+        "ltx23_camera_controls_lora": 337361064,
+    }
+    sha256_re = re.compile(r"^[0-9a-f]{64}$")
+    for model_id, expected_size in expected_c5_sizes.items():
+        entry = models_by_id[model_id]
+        assert entry["requires_auth"] is False
+        assert sha256_re.fullmatch(str(entry["sha256"])) is not None
+        assert entry["size_bytes"] == expected_size
 
     gated_models = [
         entry["model_id"] for entry in models if entry.get("requires_auth") is not False

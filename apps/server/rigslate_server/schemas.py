@@ -46,6 +46,8 @@ VisualStyle = Literal[
 ]
 AudioMode = Literal["off", "mmaudio", "ltx_native"]
 AudioCrossfadeMs = Literal[0, 150, 300]
+OutputResolution = Literal["480p", "720p", "1080p", "2k"]
+UpscaleEngine = Literal["seedvr2_3b", "seedvr2_7b", "realesrgan"]
 
 
 class CameraKeyframeIn(BaseModel):
@@ -82,6 +84,8 @@ class ShotParams(BaseModel):
     audio_cfg: float = Field(default=4.0, ge=1.0, le=10.0)
     auto_extend_count: int = Field(default=0, ge=0, le=12)
     enable_audio: bool = False
+    output_resolution: OutputResolution | None = None
+    upscale_engine: UpscaleEngine = "seedvr2_3b"
     upscale_2x: bool = False
     interpolate_fps: Literal[0, 24, 48, 60] = 0
     crop_box: dict[str, float] | None = None

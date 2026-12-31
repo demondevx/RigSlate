@@ -8,6 +8,17 @@
       "title": "Load LTX-2.3 22B Distilled FP8 Checkpoint"
     }
   },
+  "35": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": ["1", 0],
+      "lora_name": "camera-controls-ltx-2.3.safetensors",
+      "strength_model": 0.85
+    },
+    "_meta": {
+      "title": "LTX-2.3 Camera Controls LoRA"
+    }
+  },
   "2": {
     "class_type": "LTXAVTextEncoderLoader",
     "inputs": {
@@ -156,7 +167,7 @@
   "24": {
     "class_type": "CFGGuider",
     "inputs": {
-      "model": ["1", 0],
+      "model": ["35", 0],
       "positive": ["7", 0],
       "negative": ["7", 1],
       "cfg": 1.0
@@ -260,7 +271,7 @@
   "32": {
     "class_type": "CFGGuider",
     "inputs": {
-      "model": ["1", 0],
+      "model": ["35", 0],
       "positive": ["7", 0],
       "negative": ["7", 1],
       "cfg": 1.0

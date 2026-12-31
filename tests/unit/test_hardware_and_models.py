@@ -368,12 +368,12 @@ async def test_probe_hardware_no_gpu_fallback_and_tier_override(
     assert overridden_real.tier_overridden is True
 
 
-def test_model_registry_loads_real_manifest_57_ungated_entries_and_4_starter_packs(
+def test_model_registry_loads_real_manifest_61_ungated_entries_and_4_starter_packs(
     repo_root: Path,
 ) -> None:
     registry = ModelRegistry(repo_root / "registry" / "models.json")
     entries = registry.list_entries()
-    assert len(entries) == 57
+    assert len(entries) == 61
 
     entries_by_id = {entry.model_id: entry for entry in entries}
     for entry in entries:
@@ -415,8 +415,22 @@ def test_model_registry_loads_real_manifest_57_ungated_entries_and_4_starter_pac
     assert entries_by_id["realvisxl_v5_fp16"].kind == "image_gen"
     assert entries_by_id["realvisxl_v5_fp16"].target_subdir == "checkpoints"
 
+    expected_c5_models = {
+        "seedvr2_3b_fp8": ("upscaler", "diffusion_models", 3392794232),
+        "seedvr2_7b_sharp_fp8": ("upscaler", "diffusion_models", 8240979248),
+        "seedvr2_ema_vae_fp16": ("vae", "vae", 501324814),
+        "ltx23_camera_controls_lora": ("camera_lora", "loras", 337361064),
+    }
+    for c5_id, (c5_kind, c5_subdir, c5_size) in expected_c5_models.items():
+        c5_entry = entries_by_id[c5_id]
+        assert c5_entry.requires_auth is False
+        assert _SHA256_HEX_RE.fullmatch(c5_entry.sha256) is not None
+        assert c5_entry.kind == c5_kind
+        assert c5_entry.target_subdir == c5_subdir
+        assert c5_entry.size_bytes == c5_size
+
     camera_loras = registry.list_entries(kind="camera_lora")
-    assert len(camera_loras) == 24
+    assert len(camera_loras) == 25
 
     starter_packs = registry.list_starter_packs()
     assert len(starter_packs) == 4
@@ -445,7 +459,7 @@ def test_model_registry_loads_real_manifest_57_ungated_entries_and_4_starter_pac
         }.issubset(fp8_pack.model_ids)
 
     dir_loaded = ModelRegistry(repo_root / "registry")
-    assert len(dir_loaded.list_entries()) == 57
+    assert len(dir_loaded.list_entries()) == 61
 
     with pytest.raises(ResourceNotFoundError):
         registry.get_entry("nonexistent_model_id")

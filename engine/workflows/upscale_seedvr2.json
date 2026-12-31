@@ -1,0 +1,164 @@
+{
+  "1": {
+    "class_type": "VHS_LoadVideo",
+    "inputs": {
+      "video": "input_clip.mp4",
+      "force_rate": 0,
+      "custom_width": 0,
+      "custom_height": 0,
+      "frame_load_cap": 0,
+      "skip_first_frames": 0,
+      "select_every_nth": 1
+    },
+    "_meta": {
+      "title": "Load Input Video Clip"
+    }
+  },
+  "2": {
+    "class_type": "ImageScale",
+    "inputs": {
+      "image": ["1", 0],
+      "upscale_method": "lanczos",
+      "width": 1920,
+      "height": 1080,
+      "crop": "disabled"
+    },
+    "_meta": {
+      "title": "Resize Video Frames to Target Resolution (1920x1080)"
+    }
+  },
+  "3": {
+    "class_type": "SeedVR2Preprocess",
+    "inputs": {
+      "resized_images": ["2", 0]
+    },
+    "_meta": {
+      "title": "SeedVR2 Frame Preprocess"
+    }
+  },
+  "4": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "seedvr2_ema_vae_fp16.safetensors"
+    },
+    "_meta": {
+      "title": "Load SeedVR2 EMA Video VAE"
+    }
+  },
+  "5": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "seedvr2_3b_fp8_e4m3fn.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "Load SeedVR2 3B FP8 Upscaler Model"
+    }
+  },
+  "6": {
+    "class_type": "VAEEncodeTiled",
+    "inputs": {
+      "pixels": ["3", 0],
+      "vae": ["4", 0],
+      "tile_size": 512,
+      "overlap": 128,
+      "temporal_size": 64,
+      "temporal_overlap": 8
+    },
+    "_meta": {
+      "title": "VAE Encode Video Latent (Tiled)"
+    }
+  },
+  "7": {
+    "class_type": "SeedVR2TemporalChunk",
+    "inputs": {
+      "latent": ["6", 0],
+      "temporal_overlap": 4,
+      "chunking_mode": "auto"
+    },
+    "_meta": {
+      "title": "SeedVR2 Temporal Chunking"
+    }
+  },
+  "8": {
+    "class_type": "SeedVR2Conditioning",
+    "inputs": {
+      "model": ["5", 0],
+      "vae_conditioning": ["7", 0]
+    },
+    "_meta": {
+      "title": "SeedVR2 Conditioning"
+    }
+  },
+  "9": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": ["5", 0],
+      "positive": ["8", 0],
+      "negative": ["8", 1],
+      "latent_image": ["7", 0],
+      "seed": 42,
+      "steps": 1,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "SeedVR2 Single-Step Upscale Sampler"
+    }
+  },
+  "10": {
+    "class_type": "SeedVR2TemporalMerge",
+    "inputs": {
+      "latents": ["9", 0],
+      "temporal_overlap": ["7", 1]
+    },
+    "_meta": {
+      "title": "SeedVR2 Temporal Merge"
+    }
+  },
+  "11": {
+    "class_type": "VAEDecodeTiled",
+    "inputs": {
+      "samples": ["10", 0],
+      "vae": ["4", 0],
+      "tile_size": 512,
+      "overlap": 128,
+      "temporal_size": 64,
+      "temporal_overlap": 8
+    },
+    "_meta": {
+      "title": "VAE Decode Upscaled Video (Tiled)"
+    }
+  },
+  "12": {
+    "class_type": "SeedVR2PostProcessing",
+    "inputs": {
+      "images": ["11", 0],
+      "original_resized_images": ["2", 0],
+      "color_correction_method": "lab"
+    },
+    "_meta": {
+      "title": "SeedVR2 LAB Color Correction Post-Processing"
+    }
+  },
+  "13": {
+    "class_type": "VHS_VideoCombine",
+    "inputs": {
+      "images": ["12", 0],
+      "frame_rate": 24,
+      "loop_count": 0,
+      "filename_prefix": "rigslate_seedvr2",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 18,
+      "save_metadata": true,
+      "pingpong": false,
+      "save_output": true
+    },
+    "_meta": {
+      "title": "Combine Upscaled Video Frames (MP4)"
+    }
+  }
+}

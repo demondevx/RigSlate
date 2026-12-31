@@ -1093,6 +1093,78 @@
       "requires_auth": false,
       "min_vram_gb": 8,
       "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "seedvr2_3b_fp8",
+      "name": "SeedVR2 3B Video Upscaler (FP8 E4M3FN)",
+      "kind": "upscaler",
+      "repo_id": "Comfy-Org/SeedVR2",
+      "filename": "seedvr2_3b_fp8_e4m3fn.safetensors",
+      "target_subdir": "diffusion_models",
+      "download_url": "https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/seedvr2_3b_fp8_e4m3fn.safetensors",
+      "mirror_urls": [
+        "https://hf-mirror.com/Comfy-Org/SeedVR2/resolve/main/seedvr2_3b_fp8_e4m3fn.safetensors"
+      ],
+      "size_bytes": 3392794232,
+      "sha256": "a0226eaa2c3e6f47ae5ce83225120f16479da890ced1a3bc32b1a14619787914",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 8,
+      "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "seedvr2_7b_sharp_fp8",
+      "name": "SeedVR2 7B Sharp Video Upscaler (FP8 E4M3FN)",
+      "kind": "upscaler",
+      "repo_id": "Comfy-Org/SeedVR2",
+      "filename": "seedvr2_7b_sharp_fp8_e4m3fn.safetensors",
+      "target_subdir": "diffusion_models",
+      "download_url": "https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/seedvr2_7b_sharp_fp8_e4m3fn.safetensors",
+      "mirror_urls": [
+        "https://hf-mirror.com/Comfy-Org/SeedVR2/resolve/main/seedvr2_7b_sharp_fp8_e4m3fn.safetensors"
+      ],
+      "size_bytes": 8240979248,
+      "sha256": "7602c5f70868d28e7730035e4e9d745b05d661c8f0a7eb758e63f9c8603596ef",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 16,
+      "tiers": ["tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "seedvr2_ema_vae_fp16",
+      "name": "SeedVR2 EMA Video VAE (FP16)",
+      "kind": "vae",
+      "repo_id": "Comfy-Org/SeedVR2",
+      "filename": "seedvr2_ema_vae_fp16.safetensors",
+      "target_subdir": "vae",
+      "download_url": "https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/seedvr2_ema_vae_fp16.safetensors",
+      "mirror_urls": [
+        "https://hf-mirror.com/Comfy-Org/SeedVR2/resolve/main/seedvr2_ema_vae_fp16.safetensors"
+      ],
+      "size_bytes": 501324814,
+      "sha256": "20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 8,
+      "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "ltx23_camera_controls_lora",
+      "name": "LTX-2.3 Camera Controls LoRA",
+      "kind": "camera_lora",
+      "repo_id": "Muapi/camera-controls-ltx-2.3",
+      "filename": "camera-controls-ltx-2.3.safetensors",
+      "target_subdir": "loras",
+      "download_url": "https://huggingface.co/Muapi/camera-controls-ltx-2.3/resolve/main/camera-controls-ltx-2.3.safetensors",
+      "mirror_urls": [
+        "https://hf-mirror.com/Muapi/camera-controls-ltx-2.3/resolve/main/camera-controls-ltx-2.3.safetensors"
+      ],
+      "size_bytes": 337361064,
+      "sha256": "39b91feb9b46dcbe75f6e71af4b6716a996299ad53ec27b2bf37c962fbdf2f83",
+      "license": "OpenRAIL++",
+      "requires_auth": false,
+      "min_vram_gb": 12,
+      "tiers": ["tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
     }
   ]
 }

@@ -15,6 +15,8 @@ import pytest
 from rigslate_server.compiler.workflow_compiler import (
     LTX_AUDIO_VAE_FILENAME,
     LTX_AUDIO_VAE_MODEL_ID,
+    LTX_CAMERA_LORA_FILENAME,
+    LTX_CAMERA_LORA_MODEL_ID,
     LTX_CONNECTORS_FILENAME,
     LTX_CONNECTORS_MODEL_ID,
     LTX_DEFAULT_IMG_COMPRESSION,
@@ -563,6 +565,7 @@ def test_compile_i2v_ltx_audio_toggle(repo_root: Path) -> None:
         LTX_TEXT_ENCODER_MODEL_ID,
         LTX_UPSCALER_MODEL_ID,
         LTX_AUDIO_VAE_MODEL_ID,
+        LTX_CAMERA_LORA_MODEL_ID,
     ]
     assert without_audio.required_model_ids == [
         LTX_GGUF_MODEL_ID,
@@ -570,7 +573,14 @@ def test_compile_i2v_ltx_audio_toggle(repo_root: Path) -> None:
         LTX_CONNECTORS_MODEL_ID,
         LTX_TEXT_ENCODER_MODEL_ID,
         LTX_UPSCALER_MODEL_ID,
+        LTX_CAMERA_LORA_MODEL_ID,
     ]
+    assert with_audio.graph["35"]["class_type"] == "LoraLoaderModelOnly"
+    assert with_audio.graph["35"]["inputs"]["lora_name"] == LTX_CAMERA_LORA_FILENAME
+    assert with_audio.graph["24"]["inputs"]["model"] == ["35", 0]
+    assert with_audio.graph["32"]["inputs"]["model"] == ["35", 0]
+    assert without_audio.graph["24"]["inputs"]["model"] == ["35", 0]
+    assert without_audio.graph["32"]["inputs"]["model"] == ["35", 0]
 
     assert with_audio.resolved_params["audio_mode"] == "ltx_native"
     assert with_audio.resolved_params["enable_audio"] is True
@@ -620,6 +630,29 @@ def test_compile_i2v_ltx_audio_toggle(repo_root: Path) -> None:
 
     assert with_audio.model_signature != without_audio.model_signature
     assert with_audio.workflow_hash != without_audio.workflow_hash
+
+    without_camera_lora = compiler.compile_i2v(
+        shot=_make_shot(
+            preset_id="orbit_cw_180",
+            params={"engine_backend": "ltx_i2v", "enable_audio": False, "duration_sec": 3},
+        ),
+        preset=preset,
+        tier="tier_mid_12g",
+        seed=777,
+        start_frame_name="start.png",
+        use_ltx_camera_lora=False,
+    )
+    assert "35" not in without_camera_lora.graph
+    assert without_camera_lora.graph["24"]["inputs"]["model"] == ["1", 0]
+    assert without_camera_lora.graph["32"]["inputs"]["model"] == ["1", 0]
+    assert without_camera_lora.resolved_params["ltx_camera_lora_applied"] is False
+    assert without_camera_lora.required_model_ids == [
+        LTX_GGUF_MODEL_ID,
+        LTX_VIDEO_VAE_MODEL_ID,
+        LTX_CONNECTORS_MODEL_ID,
+        LTX_TEXT_ENCODER_MODEL_ID,
+        LTX_UPSCALER_MODEL_ID,
+    ]
 
 
 @pytest.mark.parametrize(

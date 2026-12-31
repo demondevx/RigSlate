@@ -22,6 +22,8 @@ from rigslate_server.compiler.workflow_compiler import (
     GGUF_TEMPLATE_NAME,
     LTX_AUDIO_VAE_FILENAME,
     LTX_AUDIO_VAE_MODEL_ID,
+    LTX_CAMERA_LORA_FILENAME,
+    LTX_CAMERA_LORA_MODEL_ID,
     LTX_CONNECTORS_FILENAME,
     LTX_CONNECTORS_MODEL_ID,
     LTX_DEFAULT_IMG_COMPRESSION,
@@ -534,6 +536,9 @@ def test_ltx23_two_stage_hd_fp8_graph_and_joint_av(
             assert start_node_id not in graph
         expected_stage1_video_ref = ["20", 0]
 
+    assert graph["35"]["class_type"] == "LoraLoaderModelOnly"
+    assert graph["35"]["inputs"]["model"] == ["1", 0]
+    assert graph["35"]["inputs"]["lora_name"] == LTX_CAMERA_LORA_FILENAME
     assert graph["21"]["class_type"] == "RandomNoise"
     assert graph["21"]["inputs"]["noise_seed"] == 5101
     assert graph["22"]["class_type"] == "KSamplerSelect"
@@ -542,7 +547,7 @@ def test_ltx23_two_stage_hd_fp8_graph_and_joint_av(
     assert graph["23"]["inputs"]["sigmas"] == LTX_STAGE1_SIGMAS
     assert graph["24"]["class_type"] == "CFGGuider"
     assert graph["24"]["inputs"] == {
-        "model": ["1", 0],
+        "model": ["35", 0],
         "positive": ["7", 0],
         "negative": ["7", 1],
         "cfg": LTX_DISTILLED_CFG,
@@ -574,6 +579,7 @@ def test_ltx23_two_stage_hd_fp8_graph_and_joint_av(
     assert graph["31"]["class_type"] == "ManualSigmas"
     assert graph["31"]["inputs"]["sigmas"] == LTX_STAGE2_SIGMAS
     assert graph["32"]["class_type"] == "CFGGuider"
+    assert graph["32"]["inputs"]["model"] == ["35", 0]
     assert graph["32"]["inputs"]["cfg"] == LTX_DISTILLED_CFG
     assert graph["33"]["class_type"] == "SamplerCustomAdvanced"
     assert graph["33"]["inputs"]["noise"] == ["29", 0]
@@ -626,7 +632,36 @@ def test_ltx23_two_stage_hd_fp8_graph_and_joint_av(
     assert compiled.resolved_params["height"] == 704
     assert compiled.resolved_params["output_width"] == 1280
     assert compiled.resolved_params["output_height"] == 704
+    assert compiled.resolved_params["ltx_camera_lora_applied"] is True
     assert compiled.required_model_ids == [
+        LTX_FP8_MODEL_ID,
+        LTX_TEXT_ENCODER_MODEL_ID,
+        LTX_UPSCALER_MODEL_ID,
+        LTX_CAMERA_LORA_MODEL_ID,
+    ]
+
+    bypass_compiled = compiler.compile_i2v(
+        shot=_make_shot(
+            params={
+                "engine_backend": "ltx_i2v",
+                "audio_mode": audio_mode,
+                "audio_prompt": "harbor wind and rhythmic waves against stone jetty",
+                "aspect_ratio": "16:9",
+                "duration_sec": 3,
+                "fps": 16,
+            }
+        ),
+        preset=preset,
+        tier=tier,
+        seed=5101,
+        start_frame_name="ltx_hd_start.png" if has_start_frame else None,
+        use_ltx_camera_lora=False,
+    )
+    assert "35" not in bypass_compiled.graph
+    assert bypass_compiled.graph["24"]["inputs"]["model"] == ["1", 0]
+    assert bypass_compiled.graph["32"]["inputs"]["model"] == ["1", 0]
+    assert bypass_compiled.resolved_params["ltx_camera_lora_applied"] is False
+    assert bypass_compiled.required_model_ids == [
         LTX_FP8_MODEL_ID,
         LTX_TEXT_ENCODER_MODEL_ID,
         LTX_UPSCALER_MODEL_ID,
@@ -693,6 +728,13 @@ def test_ltx23_two_stage_gguf_tiers_respect_480p_ceiling(
     assert graph["10"]["class_type"] == "VAEDecodeTiled"
     assert graph["10"]["inputs"]["vae"] == ["18", 0]
 
+    assert graph["35"]["class_type"] == "LoraLoaderModelOnly"
+    assert graph["35"]["inputs"]["model"] == ["1", 0]
+    assert graph["35"]["inputs"]["lora_name"] == LTX_CAMERA_LORA_FILENAME
+    assert graph["24"]["inputs"]["model"] == ["35", 0]
+    assert graph["32"]["inputs"]["model"] == ["35", 0]
+    assert compiled.resolved_params["ltx_camera_lora_applied"] is True
+
     expected_models = [
         LTX_GGUF_MODEL_ID,
         LTX_VIDEO_VAE_MODEL_ID,
@@ -706,7 +748,34 @@ def test_ltx23_two_stage_gguf_tiers_respect_480p_ceiling(
         assert graph["11"]["inputs"]["audio"] == ["17", 0]
     else:
         assert "audio" not in graph["11"]["inputs"]
+    expected_models.append(LTX_CAMERA_LORA_MODEL_ID)
     assert compiled.required_model_ids == expected_models
+
+    static_preset = _load_presets_by_id(repo_root)["locked_tripod"]
+    static_compiled = compiler.compile_i2v(
+        shot=_make_shot(
+            preset_id="locked_tripod",
+            params={
+                "engine_backend": "ltx_i2v",
+                "audio_mode": audio_mode,
+                "audio_prompt": "soft rain tapping on tin awning",
+                "aspect_ratio": "16:9",
+                "width": 1280,
+                "height": 720,
+                "duration_sec": 3,
+                "fps": 16,
+            },
+        ),
+        preset=static_preset,
+        tier=tier,
+        seed=5102,
+        start_frame_name="ltx_gguf_start.png" if has_start_frame else None,
+    )
+    assert "35" not in static_compiled.graph
+    assert static_compiled.graph["24"]["inputs"]["model"] == ["1", 0]
+    assert static_compiled.graph["32"]["inputs"]["model"] == ["1", 0]
+    assert static_compiled.resolved_params["ltx_camera_lora_applied"] is False
+    assert LTX_CAMERA_LORA_MODEL_ID not in static_compiled.required_model_ids
 
 
 def test_default_negative_prompt_has_no_style_bias() -> None:
@@ -1214,7 +1283,7 @@ def test_models_catalog_integrity_and_starter_pack_totals(repo_root: Path) -> No
     starter_packs = catalog["starter_packs"]
 
     assert isinstance(models, list)
-    assert len(models) == 57
+    assert len(models) == 61
 
     models_by_id: dict[str, dict[str, Any]] = {}
     for entry in models:
@@ -1231,6 +1300,14 @@ def test_models_catalog_integrity_and_starter_pack_totals(repo_root: Path) -> No
 
     assert models_by_id[LTX_UPSCALER_MODEL_ID]["target_subdir"] == "latent_upscale_models"
     assert models_by_id[STARTFRAME_REALVISXL_MODEL_ID]["target_subdir"] == "checkpoints"
+    assert models_by_id["seedvr2_3b_fp8"]["target_subdir"] == "diffusion_models"
+    assert models_by_id["seedvr2_3b_fp8"]["size_bytes"] == 3392794232
+    assert models_by_id["seedvr2_7b_sharp_fp8"]["target_subdir"] == "diffusion_models"
+    assert models_by_id["seedvr2_7b_sharp_fp8"]["size_bytes"] == 8240979248
+    assert models_by_id["seedvr2_ema_vae_fp16"]["target_subdir"] == "vae"
+    assert models_by_id["seedvr2_ema_vae_fp16"]["size_bytes"] == 501324814
+    assert models_by_id[LTX_CAMERA_LORA_MODEL_ID]["target_subdir"] == "loras"
+    assert models_by_id[LTX_CAMERA_LORA_MODEL_ID]["size_bytes"] == 337361064
 
     assert set(starter_packs.keys()) == set(_ALL_TIERS)
     for tier_id in _ALL_TIERS:

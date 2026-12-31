@@ -28,11 +28,13 @@ import type {
   HardwareTierId,
   InterpolateFps,
   LensMm,
+  OutputResolution,
   PresetCategory,
   QualityMode,
   Shot,
   ShotParams,
   SpeedCurve,
+  UpscaleEngine,
   VisualStyle,
 } from "../../types/api";
 
@@ -186,6 +188,87 @@ const QUALITY_OPTIONS: ReadonlyArray<{ value: QualityMode; label: string }> = [
   { value: "high", label: "High" },
 ];
 
+const OUTPUT_RESOLUTION_OPTIONS: ReadonlyArray<{
+  value: OutputResolution | null;
+  key: string;
+  label: string;
+  title: string;
+}> = [
+  {
+    value: null,
+    key: "native",
+    label: "Native",
+    title: "Use active hardware tier default resolution",
+  },
+  {
+    value: "480p",
+    key: "480p",
+    label: "480p",
+    title: "Render at 480p native resolution",
+  },
+  {
+    value: "720p",
+    key: "720p",
+    label: "720p",
+    title: "Render at 720p HD resolution",
+  },
+  {
+    value: "1080p",
+    key: "1080p",
+    label: "1080p",
+    title: "1080p Full HD via SeedVR2 temporal video upscale",
+  },
+  {
+    value: "2k",
+    key: "2k",
+    label: "2K",
+    title: "2K (2560x1440) via SeedVR2 7B Sharp upscale",
+  },
+];
+
+const UPSCALE_ENGINE_OPTIONS: ReadonlyArray<{
+  value: UpscaleEngine;
+  label: string;
+}> = [
+  { value: "seedvr2_3b", label: "SeedVR2 3B FP8" },
+  { value: "seedvr2_7b", label: "SeedVR2 7B Sharp FP8" },
+  { value: "realesrgan", label: "Real-ESRGAN x4plus" },
+];
+
+const LTX_CAMERA_LORA_DIRECTION_BY_PRESET: Readonly<Record<string, string>> = {
+  dolly_push_in: "Zoom In",
+  slow_push_in: "Zoom In",
+  crash_zoom_in: "Zoom In",
+  dolly_zoom_vertigo: "Zoom In",
+  macro_push_in: "Zoom In",
+  dolly_pull_out: "Zoom Out",
+  pull_back_reveal: "Zoom Out",
+  crash_zoom_out: "Zoom Out",
+  pan_left: "Pan Left",
+  truck_left: "Pan Left",
+  whip_pan_left: "Pan Left",
+  arc_orbit_left: "Pan Left",
+  orbit_360_left: "Pan Left",
+  pan_right: "Pan Right",
+  truck_right: "Pan Right",
+  whip_pan_right: "Pan Right",
+  arc_orbit_right: "Pan Right",
+  orbit_360_right: "Pan Right",
+  crane_up_reveal: "Tilt Up",
+  tilt_up: "Tilt Up",
+  pedestal_up: "Tilt Up",
+  jib_up_reveal: "Tilt Up",
+  low_angle_rise: "Tilt Up",
+  crane_down_land: "Tilt Down",
+  tilt_down: "Tilt Down",
+  pedestal_down: "Tilt Down",
+  birds_eye_descend: "Tilt Down",
+  overhead_drop: "Tilt Down",
+};
+
+const TWO_K_TIER_CAP_NOTICE =
+  "2K requires 16 GB+ VRAM tier or Remote/Colab GPU";
+
 const PRESET_CATEGORY_LABELS: Record<PresetCategory, string> = {
   push_pull: "Push / Pull",
   dolly_track: "Dolly / Track",
@@ -244,6 +327,26 @@ function isVisualStyle(value: string): value is VisualStyle {
 
 function isInterpolateFps(value: number): value is InterpolateFps {
   return INTERPOLATE_FPS_OPTIONS.some((option) => option.value === value);
+}
+
+function isUpscaleEngine(value: string): value is UpscaleEngine {
+  return UPSCALE_ENGINE_OPTIONS.some((option) => option.value === value);
+}
+
+function resolveLtxCameraLoraDirection(presetId: string): string | null {
+  if (!presetId) {
+    return null;
+  }
+  return Object.prototype.hasOwnProperty.call(
+    LTX_CAMERA_LORA_DIRECTION_BY_PRESET,
+    presetId,
+  )
+    ? (LTX_CAMERA_LORA_DIRECTION_BY_PRESET[presetId] ?? null)
+    : null;
+}
+
+function formatOutputResolutionLabel(resolution: OutputResolution): string {
+  return resolution === "2k" ? "2K" : resolution;
 }
 
 function resolvePreviewUrl(previewMedia: string | undefined): string {
@@ -321,22 +424,46 @@ function resolveDownloadSizeMb(
 function resolveOutputSummary(
   activeTierId: HardwareTierId | undefined,
   activeTierLabel: string | undefined,
-): { resolution: string; tierText: string | null } {
+  outputResolution: OutputResolution | null | undefined,
+): {
+  resolution: string;
+  nativeResolution: string;
+  tierText: string | null;
+  isUpscaled: boolean;
+} {
+  let nativeResolution = "480p";
+  let tierText: string | null = null;
+
   if (activeTierId && activeTierId in TIER_SUMMARY_META) {
     const meta = TIER_SUMMARY_META[activeTierId];
-    return { resolution: meta.resolution, tierText: meta.shortLabel };
-  }
-  if (activeTierLabel) {
+    nativeResolution = meta.resolution;
+    tierText = meta.shortLabel;
+  } else if (activeTierLabel) {
     const normalized = activeTierLabel.toLowerCase();
-    const resolution = normalized.includes("720p+")
+    nativeResolution = normalized.includes("720p+")
       ? "720p+"
       : normalized.includes("720p")
         ? "720p"
         : "480p";
     const cleanedTier = activeTierLabel.replace(/\s*\([^)]*\)\s*/g, "").trim();
-    return { resolution, tierText: cleanedTier || activeTierLabel };
+    tierText = cleanedTier || activeTierLabel;
   }
-  return { resolution: "480p", tierText: null };
+
+  if (outputResolution) {
+    return {
+      resolution: formatOutputResolutionLabel(outputResolution),
+      nativeResolution,
+      tierText,
+      isUpscaled: outputResolution === "1080p" || outputResolution === "2k",
+    };
+  }
+
+  return {
+    resolution: nativeResolution,
+    nativeResolution,
+    tierText,
+    isUpscaled: false,
+  };
 }
 
 export function ShotInspector({
@@ -388,6 +515,7 @@ export function ShotInspector({
   const speedCurveId = `${baseId}-speed-curve`;
   const outputHeadingId = `${baseId}-output-heading`;
   const aspectRatioId = `${baseId}-aspect-ratio`;
+  const upscaleEngineId = `${baseId}-upscale-engine`;
   const seedInputId = `${baseId}-seed`;
   const upscale2xId = `${baseId}-upscale-2x`;
   const interpolateFpsId = `${baseId}-interpolate-fps`;
@@ -488,7 +616,29 @@ export function ShotInspector({
         ? "Ready"
         : "LoRA needed";
 
-  const outputSummary = resolveOutputSummary(activeTierId, activeTierLabel);
+  const outputSummary = resolveOutputSummary(
+    activeTierId,
+    activeTierLabel,
+    params.output_resolution,
+  );
+  const selectedOutputResolution: OutputResolution | null =
+    params.output_resolution ?? null;
+  const showUpscalerModelSelect =
+    selectedOutputResolution === "1080p" || selectedOutputResolution === "2k";
+  const defaultUpscaleEngine: UpscaleEngine =
+    selectedOutputResolution === "2k" && !isLowOrMidTier
+      ? "seedvr2_7b"
+      : "seedvr2_3b";
+  const effectiveUpscaleEngine: UpscaleEngine =
+    params.upscale_engine &&
+    !(isLowOrMidTier && params.upscale_engine === "seedvr2_7b")
+      ? params.upscale_engine
+      : defaultUpscaleEngine;
+  const activePresetId = preset?.id ?? shot?.preset_id ?? "";
+  const ltxCameraDirection =
+    params.engine_backend === "ltx_i2v"
+      ? resolveLtxCameraLoraDirection(activePresetId)
+      : null;
 
   const handleTextareaKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && canRender) {
@@ -596,6 +746,36 @@ export function ShotInspector({
     const parsed = Number.parseInt(event.target.value, 10);
     if (isInterpolateFps(parsed)) {
       onParamsChange({ interpolate_fps: parsed });
+    }
+  };
+
+  const handleOutputResolutionChange = (
+    nextResolution: OutputResolution | null,
+  ) => {
+    if (nextResolution === "2k" && isLowOrMidTier) {
+      return;
+    }
+    if (
+      nextResolution === "1080p" &&
+      isLowOrMidTier &&
+      params.upscale_engine === "seedvr2_7b"
+    ) {
+      onParamsChange({
+        output_resolution: nextResolution,
+        upscale_engine: "seedvr2_3b",
+      });
+      return;
+    }
+    onParamsChange({ output_resolution: nextResolution });
+  };
+
+  const handleUpscaleEngineChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    const value = event.target.value;
+    if (isUpscaleEngine(value)) {
+      if (value === "seedvr2_7b" && isLowOrMidTier) {
+        return;
+      }
+      onParamsChange({ upscale_engine: value });
     }
   };
 
@@ -1094,6 +1274,123 @@ export function ShotInspector({
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
+              <span className="block text-xs text-[#D8DDE7]">
+                Output Resolution
+              </span>
+              <span className="font-mono-tabular rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-[#A6AEBD]">
+                {selectedOutputResolution === null
+                  ? `Tier: ${outputSummary.nativeResolution}`
+                  : selectedOutputResolution === "1080p"
+                    ? "FHD Upscale"
+                    : selectedOutputResolution === "2k"
+                      ? "QHD Upscale"
+                      : "Override"}
+              </span>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Output resolution"
+              data-testid="inspector-output-resolution-group"
+              className={`grid grid-cols-5 gap-1 ${SEGMENT_TRACK_CLASSES}`}
+            >
+              {OUTPUT_RESOLUTION_OPTIONS.map((option) => {
+                const selected = selectedOutputResolution === option.value;
+                const isCapped2k = option.value === "2k" && isLowOrMidTier;
+                const optionDisabled = controlsDisabled || isCapped2k;
+                return (
+                  <button
+                    key={option.key}
+                    type="button"
+                    data-testid={`inspector-resolution-${option.key}`}
+                    title={isCapped2k ? TWO_K_TIER_CAP_NOTICE : option.title}
+                    disabled={optionDisabled}
+                    aria-pressed={selected}
+                    onClick={() => handleOutputResolutionChange(option.value)}
+                    className={[
+                      "font-mono-tabular min-h-[38px] sm:min-h-[32px] whitespace-nowrap rounded-lg px-1 text-[11px] font-medium transition-colors",
+                      "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]",
+                      "disabled:cursor-not-allowed disabled:opacity-40",
+                      selected
+                        ? option.value === "1080p" || option.value === "2k"
+                          ? "bg-[#222631] text-[#F2F4F8] ring-1 ring-[#E05A2B]/45 shadow-sm"
+                          : "bg-[#222631] text-[#F2F4F8] shadow-sm"
+                        : "bg-transparent text-[#8E95A4] enabled:hover:bg-white/[0.04] enabled:hover:text-[#ECEEF2]",
+                    ].join(" ")}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {selectedOutputResolution === "1080p" && (
+              <p
+                data-testid="inspector-resolution-guidance"
+                className="text-[11px] leading-snug text-[#9CA3B2]"
+              >
+                SeedVR2 3B temporal video upscale after VRAM flush (works on 8
+                GB+ tiers, preserves synced audio).
+              </p>
+            )}
+
+            {selectedOutputResolution === "2k" && (
+              <p
+                data-testid="inspector-resolution-guidance"
+                className="text-[11px] leading-snug text-[#9CA3B2]"
+              >
+                SeedVR2 7B Sharp 2560x1440 upscale (requires 16 GB+ GPU tier or
+                Remote/Colab GPU).
+              </p>
+            )}
+
+            {isLowOrMidTier && (
+              <p
+                data-testid="inspector-resolution-2k-cap-note"
+                className="text-[11px] leading-snug text-[#8E95A4]"
+              >
+                {TWO_K_TIER_CAP_NOTICE}
+              </p>
+            )}
+
+            {showUpscalerModelSelect && (
+              <div className="space-y-1.5 pt-1">
+                <label
+                  htmlFor={upscaleEngineId}
+                  className="block text-xs text-[#D8DDE7]"
+                >
+                  Upscaler Model
+                </label>
+                <select
+                  id={upscaleEngineId}
+                  data-testid="inspector-upscale-engine-select"
+                  aria-label="Upscaler Model"
+                  value={effectiveUpscaleEngine}
+                  disabled={controlsDisabled}
+                  onChange={handleUpscaleEngineChange}
+                  className={NATIVE_SELECT_CLASSES}
+                >
+                  {UPSCALE_ENGINE_OPTIONS.map((option) => {
+                    const optionDisabled =
+                      option.value === "seedvr2_7b" && isLowOrMidTier;
+                    return (
+                      <option
+                        key={option.value}
+                        value={option.value}
+                        disabled={optionDisabled}
+                        className="bg-[#171A21] text-[#F2F4F8]"
+                      >
+                        {option.label}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
               <span className="block text-xs text-[#D8DDE7]">Auto-Extend Sequence</span>
               <span className="font-mono-tabular text-[11px] text-[#9CA3B2]">
                 {autoExtendSummary}
@@ -1278,6 +1575,34 @@ export function ShotInspector({
                 </option>
               ))}
             </select>
+
+            {params.engine_backend === "ltx_i2v" && (
+              <div className="pt-1">
+                <span
+                  data-testid="inspector-ltx-camera-lora-badge"
+                  className={[
+                    "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium",
+                    ltxCameraDirection !== null
+                      ? "border-emerald-500/25 bg-emerald-500/15 text-emerald-300"
+                      : "border-slate-500/25 bg-slate-500/15 text-slate-300",
+                  ].join(" ")}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      ltxCameraDirection !== null
+                        ? "bg-emerald-400"
+                        : "bg-slate-400"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {ltxCameraDirection !== null
+                      ? `LTX-2.3 Camera LoRA: ${ltxCameraDirection}`
+                      : "LTX-2.3 Camera: Prompt-Guided"}
+                  </span>
+                </span>
+              </div>
+            )}
           </div>
 
           {showAdvancedVramNotice && (
@@ -1626,7 +1951,15 @@ export function ShotInspector({
         aria-label="Output summary"
         className="font-mono-tabular flex shrink-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 border-t border-white/[0.06] bg-[#0D0F14] px-3.5 py-2 text-[11px] text-[#9CA3B2]"
       >
-        <span className="font-medium text-[#ECEEF2]">{outputSummary.resolution}</span>
+        <span
+          className={
+            outputSummary.isUpscaled
+              ? "font-semibold text-[#F59B7A]"
+              : "font-medium text-[#ECEEF2]"
+          }
+        >
+          {outputSummary.resolution}
+        </span>
         <span className="text-white/20" aria-hidden="true">
           &middot;
         </span>

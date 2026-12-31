@@ -77,6 +77,22 @@ EXPECTED_LTX23_CORE_NODES = frozenset(
         "VHS_VideoCombine",
     }
 )
+EXPECTED_SEEDVR2_CORE_NODES = frozenset(
+    {
+        "VAEEncodeTiled",
+        "SeedVR2Preprocess",
+        "SeedVR2TemporalChunk",
+        "SeedVR2Conditioning",
+        "SeedVR2TemporalMerge",
+        "SeedVR2PostProcessing",
+    }
+)
+EXPECTED_C5_NEW_MODEL_SPECS: dict[str, tuple[str, str, int]] = {
+    "seedvr2_3b_fp8": ("upscaler", "diffusion_models", 3392794232),
+    "seedvr2_7b_sharp_fp8": ("upscaler", "diffusion_models", 8240979248),
+    "seedvr2_ema_vae_fp16": ("vae", "vae", 501324814),
+    "ltx23_camera_controls_lora": ("camera_lora", "loras", 337361064),
+}
 
 
 def _load_json(path: Path) -> Any:
@@ -116,7 +132,7 @@ def test_models_manifest_integrity_and_preset_lora_cross_references(repo_root: P
 
     models = models_manifest.get("models")
     assert isinstance(models, list)
-    assert len(models) == 57
+    assert len(models) == 61
     assert "ltx25" not in json.dumps(models_manifest).lower()
 
     models_by_id: dict[str, dict[str, Any]] = {}
@@ -154,6 +170,14 @@ def test_models_manifest_integrity_and_preset_lora_cross_references(repo_root: P
     assert models_by_id["ltx23_spatial_upscaler_x2"]["target_subdir"] == "latent_upscale_models"
     assert models_by_id["realvisxl_v5_fp16"]["kind"] == "image_gen"
     assert models_by_id["realvisxl_v5_fp16"]["target_subdir"] == "checkpoints"
+    for c5_id, (c5_kind, c5_subdir, c5_size) in EXPECTED_C5_NEW_MODEL_SPECS.items():
+        assert c5_id in models_by_id
+        c5_entry = models_by_id[c5_id]
+        assert c5_entry["requires_auth"] is False
+        assert SHA256_HEX_RE.fullmatch(str(c5_entry["sha256"])) is not None
+        assert c5_entry["kind"] == c5_kind
+        assert c5_entry["target_subdir"] == c5_subdir
+        assert c5_entry["size_bytes"] == c5_size
     for mmaudio_id in EXPECTED_MMAUDIO_MODEL_IDS:
         assert models_by_id[mmaudio_id]["kind"] == "audio_gen"
         assert models_by_id[mmaudio_id]["target_subdir"] == "mmaudio"
@@ -225,10 +249,12 @@ def test_nodes_manifest_pins_comfyui_and_five_custom_nodes(repo_root: Path) -> N
         declared_nodes.update(node["provides_nodes"])
 
     workflows = manifest["workflows"]
-    assert isinstance(workflows, dict) and len(workflows) == 10
+    assert isinstance(workflows, dict) and len(workflows) == 11
     assert "mmaudio_v2a.json" in workflows
     assert "ltx_i2v_fast.json" in workflows
     assert "startframe_realvisxl.json" in workflows
+    assert "upscale_seedvr2.json" in workflows
+    assert EXPECTED_SEEDVR2_CORE_NODES.issubset(set(comfyui["core_nodes"]))
 
     gguf_required = set(workflows["wan22_i2v_gguf.json"]["required_nodes"])
     assert {"UnetLoaderGGUF", "CLIPLoader", "ModelSamplingSD3", "KSamplerAdvanced"}.issubset(

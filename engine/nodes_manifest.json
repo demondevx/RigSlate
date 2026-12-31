@@ -20,6 +20,12 @@
       "VAELoader",
       "VAEDecode",
       "VAEDecodeTiled",
+      "VAEEncodeTiled",
+      "SeedVR2Preprocess",
+      "SeedVR2TemporalChunk",
+      "SeedVR2Conditioning",
+      "SeedVR2TemporalMerge",
+      "SeedVR2PostProcessing",
       "CLIPVisionLoader",
       "CLIPVisionEncode",
       "LoraLoaderModelOnly",
@@ -262,6 +268,7 @@
         "VHS_VideoCombine"
       ],
       "optional_nodes": [
+        "LoraLoaderModelOnly",
         "LTXVImgToVideo",
         "UnetLoaderGGUF",
         "VAELoader",
@@ -392,6 +399,29 @@
         "WanVideoBlockSwap",
         "WanVideoTeaCache"
       ]
+    },
+    "upscale_seedvr2.json": {
+      "engine_backend": "upscale_seedvr2",
+      "description": "Temporal-stable 1080p and 2K video upscaling using ComfyUI native core SeedVR2 nodes with tiled EMA VAE and CIELAB color preservation.",
+      "required_custom_nodes": [
+        "ComfyUI-VideoHelperSuite"
+      ],
+      "required_nodes": [
+        "VHS_LoadVideo",
+        "ImageScale",
+        "SeedVR2Preprocess",
+        "VAELoader",
+        "UNETLoader",
+        "VAEEncodeTiled",
+        "SeedVR2TemporalChunk",
+        "SeedVR2Conditioning",
+        "KSampler",
+        "SeedVR2TemporalMerge",
+        "VAEDecodeTiled",
+        "SeedVR2PostProcessing",
+        "VHS_VideoCombine"
+      ],
+      "optional_nodes": []
     }
   }
 }
