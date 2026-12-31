@@ -7,30 +7,6 @@ on:
     branches: [main]
 
 jobs:
-  server:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.12"
-      - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: Sync server dependencies
-        run: uv sync --directory apps/server --dev
-      - name: Lint and typecheck server, tests, and scripts
-        run: |
-          uv run --directory apps/server ruff check . ../../tests ../../scripts/rigslate.py ../../scripts/generate_preset_previews.py
-          uv run --directory apps/server mypy rigslate_server ../../tests/gpu_smoke/gpu_smoke_runner.py
-      - name: Run unit and mock integration tests
-        run: uv run --directory apps/server pytest
-      - name: Verify CLI doctor and dry-run download
-        run: |
-          uv run --directory apps/server python ../../scripts/rigslate.py doctor --mock --json
-          uv run --directory apps/server python ../../scripts/rigslate.py download --tier tier_mid_12g --dry-run
-      - name: Verify POSIX installer syntax and dry-run
-        run: bash -n scripts/install.sh && bash scripts/install.sh --dry-run
-
   web:
     runs-on: ubuntu-latest
     steps:
@@ -50,3 +26,39 @@ jobs:
           pnpm --dir apps/web lint
           pnpm --dir apps/web test
           pnpm --dir apps/web build
+      - name: Upload built web dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: apps/web/dist
+          retention-days: 1
+
+  server:
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download built web dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: apps/web/dist
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Sync server dependencies
+        run: uv sync --directory apps/server --dev
+      - name: Lint and typecheck server, tests, and scripts
+        run: |
+          uv run --directory apps/server ruff check . ../../tests ../../scripts/rigslate.py ../../scripts/generate_preset_previews.py
+          uv run --directory apps/server mypy rigslate_server ../../tests/gpu_smoke/gpu_smoke_runner.py
+      - name: Run unit and mock integration tests
+        run: uv run --directory apps/server pytest
+      - name: Verify CLI doctor and dry-run download
+        run: |
+          uv run --directory apps/server python ../../scripts/rigslate.py doctor --mock --json
+          uv run --directory apps/server python ../../scripts/rigslate.py download --tier tier_mid_12g --dry-run
+      - name: Verify POSIX installer syntax and dry-run
+        run: bash -n scripts/install.sh && bash scripts/install.sh --dry-run
