@@ -186,8 +186,8 @@ if not errorlevel 1 (
 )
 echo.
 
-if not exist "%MANIFEST_PATH%" (
-    echo ERROR: Missing engine manifest at %MANIFEST_PATH% 1>&2
+if not exist "!MANIFEST_PATH!" (
+    echo ERROR: Missing engine manifest at "!MANIFEST_PATH!" 1>&2
     exit /b 1
 )
 
