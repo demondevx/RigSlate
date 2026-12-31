@@ -27,7 +27,12 @@ from rigslate_server.errors import (
     RequestValidationError,
     ResourceNotFoundError,
 )
-from rigslate_server.media.ffmpeg import export_png_sequence, extract_last_frame_png
+from rigslate_server.media.ffmpeg import (
+    compute_sha256,
+    export_png_sequence,
+    extract_last_frame_png,
+    match_frame_color_lab_async,
+)
 from rigslate_server.queue.worker import build_continuation_title
 from rigslate_server.schemas import (
     BatchRenderOut,
@@ -63,6 +68,8 @@ class TakeExportOut(BaseModel):
 
 
 MAX_BATCH_RENDER_CLIPS = 100
+MAX_AUTO_EXTEND_COUNT = 36
+ANCHOR_DRIFT_MATCH_STRENGTH = 0.65
 _MAX_SEED_EXCLUSIVE = 2**31 - 1
 _LTX_BACKEND = "ltx_i2v"
 _RECAMMASTER_BACKEND = "recammaster_v2v"
@@ -109,6 +116,21 @@ def _unlink_quietly(path: Path) -> None:
         logger.debug("Failed to remove uncommitted extracted frame", extra={"path": str(path)})
 
 
+def _stat_size_sync(path: Path) -> int:
+    return path.stat().st_size
+
+
+def _shot_to_out(row: dict[str, Any]) -> ShotOut:
+    shot_out = format_shot_out(row)
+    raw_anchor = row.get("anchor_frame_asset_id")
+    anchor_frame_asset_id = (
+        str(raw_anchor).strip() if isinstance(raw_anchor, str) and raw_anchor.strip() else None
+    )
+    if shot_out.anchor_frame_asset_id != anchor_frame_asset_id:
+        return shot_out.model_copy(update={"anchor_frame_asset_id": anchor_frame_asset_id})
+    return shot_out
+
+
 async def _validate_source_video_asset(
     state: AppState,
     source_video_asset_id: str,
@@ -135,7 +157,7 @@ async def list_project_shots(
 ) -> list[ShotOut]:
     await state.repo.get_project(project_id)
     rows = await state.repo.list_shots(project_id)
-    return [format_shot_out(row) for row in rows]
+    return [_shot_to_out(row) for row in rows]
 
 
 async def _validate_character_ref_assets(
@@ -214,7 +236,7 @@ async def create_shot(
         preset_id=payload.preset_id,
         params_json=params_to_save.model_dump_json(),
     )
-    return format_shot_out(row)
+    return _shot_to_out(row)
 
 
 @router.get("/shots/{shot_id}", response_model=ShotOut)
@@ -223,7 +245,7 @@ async def get_shot(
     state: AppState = Depends(get_state),
 ) -> ShotOut:
     row = await state.repo.get_shot(shot_id)
-    return format_shot_out(row)
+    return _shot_to_out(row)
 
 
 @router.patch("/shots/{shot_id}", response_model=ShotOut)
@@ -291,7 +313,7 @@ async def update_shot(
         updates["params_json"] = params_to_save.model_dump_json()
 
     row = await state.repo.update_shot(shot_id, updates)
-    return format_shot_out(row)
+    return _shot_to_out(row)
 
 
 @router.delete("/shots/{shot_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -325,8 +347,9 @@ async def _enqueue_shot_take(
     chain_group_id: str | None = None,
     chain_index: int = 0,
     resolved_tier: HardwareTierId | None = None,
+    drift_correction: dict[str, float] | None = None,
 ) -> TakeOut:
-    shot = format_shot_out(shot_row)
+    shot = _shot_to_out(shot_row)
 
     preset = state.presets_cache.get(shot.preset_id)
     if preset is None:
@@ -360,9 +383,10 @@ async def _enqueue_shot_take(
     else:
         tier_profile = await resolve_active_tier(state)
 
-    effective_auto_extend = (
+    raw_auto_extend = (
         auto_extend_count if auto_extend_count is not None else effective_params.auto_extend_count
     )
+    effective_auto_extend = max(0, min(MAX_AUTO_EXTEND_COUNT, raw_auto_extend))
     if effective_auto_extend != effective_params.auto_extend_count:
         effective_params = effective_params.model_copy(
             update={"auto_extend_count": effective_auto_extend}
@@ -472,6 +496,8 @@ async def _enqueue_shot_take(
     resolved_params["auto_extend_count"] = effective_auto_extend
     if effective_auto_extend > 0:
         resolved_params["chain_remaining"] = effective_auto_extend
+    if drift_correction is not None:
+        resolved_params["drift_correction"] = dict(drift_correction)
     resolved_params["enable_audio"] = effective_enable_audio
     resolved_params.setdefault("upscale_2x", effective_params.upscale_2x)
     resolved_params.setdefault("interpolate_fps", effective_params.interpolate_fps)
@@ -550,7 +576,15 @@ async def extend_take(
         raise ConflictError("Only completed takes with rendered video can be extended.")
 
     parent_shot_row = await state.repo.get_shot(str(take["shot_id"]))
-    parent_shot = format_shot_out(parent_shot_row)
+    parent_shot = _shot_to_out(parent_shot_row)
+    raw_anchor_id = parent_shot_row.get("anchor_frame_asset_id") or parent_shot_row.get(
+        "start_frame_asset_id"
+    )
+    anchor_frame_asset_id = (
+        str(raw_anchor_id).strip()
+        if isinstance(raw_anchor_id, str) and raw_anchor_id.strip()
+        else None
+    )
     project_id = parent_shot.project_id
     project = await state.repo.get_project(project_id)
     asset = await state.repo.get_asset(str(take["asset_id"]), project_id=project_id)
@@ -577,12 +611,13 @@ async def extend_take(
     else:
         cleaned_title = build_continuation_title(parent_shot.title)
 
+    clamped_auto_extend = max(0, min(MAX_AUTO_EXTEND_COUNT, req.auto_extend_count))
     child_params = parent_shot.params.model_copy(
         update={
             "seed": None,
             "crop_box": None,
             "source_video_asset_id": None,
-            "auto_extend_count": req.auto_extend_count,
+            "auto_extend_count": clamped_auto_extend,
             "character_ref_asset_ids": list(parent_shot.params.character_ref_asset_ids),
             "simulate_oom": False,
         }
@@ -601,8 +636,10 @@ async def extend_take(
         child_params = child_params.model_copy(update=override_updates)
         if "auto_extend_count" in req.model_fields_set:
             child_params = child_params.model_copy(
-                update={"auto_extend_count": req.auto_extend_count}
+                update={"auto_extend_count": clamped_auto_extend}
             )
+    if child_params.auto_extend_count > MAX_AUTO_EXTEND_COUNT:
+        child_params = child_params.model_copy(update={"auto_extend_count": MAX_AUTO_EXTEND_COUNT})
 
     audio_updates: dict[str, Any] = {}
     if req.audio_mode is not None:
@@ -646,18 +683,54 @@ async def extend_take(
     frame_info = await extract_last_frame_png(video_path, dest_png)
 
     frame_asset_id = f"asset_{uuid.uuid4().hex[:12]}"
+    drift_metrics: dict[str, float] | None = None
     try:
+        if anchor_frame_asset_id is not None:
+            try:
+                anchor_asset: dict[str, Any] | None = await state.repo.get_asset(
+                    anchor_frame_asset_id,
+                    project_id=project_id,
+                )
+            except ResourceNotFoundError:
+                anchor_asset = None
+                anchor_frame_asset_id = None
+
+            if anchor_asset is not None:
+                anchor_path, anchor_exists = await asyncio.to_thread(
+                    _resolve_contained_file_sync,
+                    project_root,
+                    str(anchor_asset["rel_path"]),
+                )
+                if anchor_exists:
+                    drift_metrics = await match_frame_color_lab_async(
+                        dest_png,
+                        anchor_path,
+                        dest_png,
+                        strength=ANCHOR_DRIFT_MATCH_STRENGTH,
+                    )
+
+        frame_sha256 = (
+            await compute_sha256(dest_png)
+            if drift_metrics is not None
+            else str(frame_info["sha256"])
+        )
+        frame_file_size_bytes = (
+            await asyncio.to_thread(_stat_size_sync, dest_png)
+            if drift_metrics is not None
+            else int(frame_info["file_size_bytes"])
+        )
+
         frame_asset_row = await state.repo.create_asset(
             asset_id=frame_asset_id,
             project_id=project_id,
             kind="start_frame",
             rel_path=frame_rel_path,
-            sha256=str(frame_info["sha256"]),
+            sha256=frame_sha256,
             width=int(frame_info["width"]) if frame_info.get("width") is not None else None,
             height=int(frame_info["height"]) if frame_info.get("height") is not None else None,
             duration_ms=None,
             fps=None,
-            file_size_bytes=int(frame_info["file_size_bytes"]),
+            file_size_bytes=frame_file_size_bytes,
         )
     except BaseException:
         await asyncio.to_thread(_unlink_quietly, dest_png)
@@ -673,6 +746,7 @@ async def extend_take(
         project_id=project_id,
         title=cleaned_title,
         start_frame_asset_id=frame_asset_id,
+        anchor_frame_asset_id=anchor_frame_asset_id,
         parent_shot_id=str(parent_shot_row["id"]),
         parent_take_id=resolved_take_id,
         prompt=child_prompt,
@@ -709,13 +783,14 @@ async def extend_take(
             auto_extend_count=child_params.auto_extend_count,
             chain_group_id=next_chain_group_id,
             chain_index=next_chain_index,
+            drift_correction=drift_metrics,
         )
         state.worker.notify()
 
     return TakeExtendOut(
         source_take_id=resolved_take_id,
         extracted_frame_asset=format_asset_out(frame_asset_row),
-        shot=format_shot_out(child_shot_row),
+        shot=_shot_to_out(child_shot_row),
         queued_take=queued_take,
     )
 
@@ -769,7 +844,7 @@ async def batch_render_project(
     skipped_shots: list[BatchRenderSkippedShot] = []
 
     for shot_row in selected_shot_rows:
-        shot = format_shot_out(shot_row)
+        shot = _shot_to_out(shot_row)
         engine_backend = shot.params.engine_backend
         effective_audio_mode = shot.params.audio_mode
         if effective_audio_mode == "off" and shot.params.enable_audio:
@@ -864,7 +939,6 @@ async def export_take(
     zip_bytes = (await asyncio.to_thread(zip_path.stat)).st_size
     rel_path = f"exports/{zip_name}"
     export_asset_id = f"asset_{uuid.uuid4().hex[:12]}"
-    from rigslate_server.media.ffmpeg import compute_sha256
 
     zip_sha = await compute_sha256(zip_path)
     await state.repo.create_asset(

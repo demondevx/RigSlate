@@ -11,12 +11,18 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageOps, ImageStat, UnidentifiedImageError
+
+try:
+    from PIL import ImageCms as _pil_image_cms
+except ImportError:
+    _pil_image_cms = None  # type: ignore[assignment]
 
 from rigslate_server.errors import RigSlateError
 
@@ -30,6 +36,28 @@ VALID_VIDEO_CODECS = frozenset({"h264", "hevc"})
 VALID_INTERPOLATION_FPS = frozenset({0, 24, 48, 60})
 VALID_AUDIO_CROSSFADE_MS = frozenset({0, 150, 300})
 AUDIO_AUDIBLE_THRESHOLD_DB = -60.0
+LAB_MATCH_DEFAULT_STRENGTH = 0.65
+LAB_MATCH_SCALE_MIN = 0.75
+LAB_MATCH_SCALE_MAX = 1.35
+_LAB_STD_EPSILON = 1e-4
+_LAB_L_BYTE_TO_STAR = 100.0 / 255.0
+_LAB_AB_BYTE_OFFSET = 128.0
+_IDENTITY_BYTE_LUT: list[int] = list(range(256))
+_SRGB_TO_LINEAR_LUT: tuple[float, ...] = tuple(
+    (idx / 255.0) / 12.92 if (idx / 255.0) <= 0.04045 else (((idx / 255.0) + 0.055) / 1.055) ** 2.4
+    for idx in range(256)
+)
+_XYZ_D65_X = 0.95047
+_XYZ_D65_Y = 1.00000
+_XYZ_D65_Z = 1.08883
+_LAB_DELTA = 6.0 / 29.0
+_LAB_EPSILON = _LAB_DELTA**3
+_LAB_KAPPA_INV = 1.0 / (3.0 * (_LAB_DELTA**2))
+_LAB_OFFSET = 4.0 / 29.0
+_CMS_THREAD_LOCAL = threading.local()
+MAX_REEL_CLIPS = 100
+_REEL_CHUNK_CLIP_LIMIT = 12
+_REEL_PROBE_CONCURRENCY = 8
 _MEAN_VOLUME_RE = re.compile(
     r"mean_volume:\s*([-+]?(?:\d+(?:\.\d+)?|inf))\s*dB",
     re.IGNORECASE,
@@ -1011,6 +1039,490 @@ async def extract_last_frame_png(video_path: Path, dest_png: Path) -> dict[str, 
     }
 
 
+def _cie76_delta_e(
+    first_lab: tuple[float, float, float],
+    second_lab: tuple[float, float, float],
+) -> float:
+    dl = first_lab[0] - second_lab[0]
+    da = first_lab[1] - second_lab[1]
+    db = first_lab[2] - second_lab[2]
+    return math.sqrt(dl * dl + da * da + db * db)
+
+
+def _clamp_scale_ratio(anchor_std: float, source_std: float) -> float:
+    raw_ratio = anchor_std / max(source_std, _LAB_STD_EPSILON)
+    return min(LAB_MATCH_SCALE_MAX, max(LAB_MATCH_SCALE_MIN, raw_ratio))
+
+
+def _srgb_to_lab_pixel(r_val: int, g_val: int, b_val: int) -> tuple[float, float, float]:
+    rl = _SRGB_TO_LINEAR_LUT[r_val]
+    gl = _SRGB_TO_LINEAR_LUT[g_val]
+    bl = _SRGB_TO_LINEAR_LUT[b_val]
+
+    x_norm = (0.4124564 * rl + 0.3575761 * gl + 0.1804375 * bl) / _XYZ_D65_X
+    y_norm = (0.2126729 * rl + 0.7151522 * gl + 0.0721750 * bl) / _XYZ_D65_Y
+    z_norm = (0.0193339 * rl + 0.1191920 * gl + 0.9503041 * bl) / _XYZ_D65_Z
+
+    fx = x_norm ** (1.0 / 3.0) if x_norm > _LAB_EPSILON else (x_norm * _LAB_KAPPA_INV + _LAB_OFFSET)
+    fy = y_norm ** (1.0 / 3.0) if y_norm > _LAB_EPSILON else (y_norm * _LAB_KAPPA_INV + _LAB_OFFSET)
+    fz = z_norm ** (1.0 / 3.0) if z_norm > _LAB_EPSILON else (z_norm * _LAB_KAPPA_INV + _LAB_OFFSET)
+
+    l_star = 116.0 * fy - 16.0
+    a_star = 500.0 * (fx - fy)
+    b_star = 200.0 * (fy - fz)
+    return (l_star, a_star, b_star)
+
+
+def _linear_to_srgb_byte(linear_val: float) -> int:
+    clamped = 0.0 if linear_val <= 0.0 else 1.0 if linear_val >= 1.0 else linear_val
+    encoded = 12.92 * clamped if clamped <= 0.0031308 else 1.055 * (clamped ** (1.0 / 2.4)) - 0.055
+    byte_val = round(encoded * 255.0)
+    return 0 if byte_val < 0 else 255 if byte_val > 255 else byte_val
+
+
+def _lab_to_srgb_pixel(l_star: float, a_star: float, b_star: float) -> tuple[int, int, int]:
+    fy = (l_star + 16.0) / 116.0
+    fx = fy + (a_star / 500.0)
+    fz = fy - (b_star / 200.0)
+
+    x_norm = fx**3 if fx > _LAB_DELTA else 3.0 * (_LAB_DELTA**2) * (fx - _LAB_OFFSET)
+    y_norm = fy**3 if fy > _LAB_DELTA else 3.0 * (_LAB_DELTA**2) * (fy - _LAB_OFFSET)
+    z_norm = fz**3 if fz > _LAB_DELTA else 3.0 * (_LAB_DELTA**2) * (fz - _LAB_OFFSET)
+
+    x_val = x_norm * _XYZ_D65_X
+    y_val = y_norm * _XYZ_D65_Y
+    z_val = z_norm * _XYZ_D65_Z
+
+    rl = 3.2404542 * x_val - 1.5371385 * y_val - 0.4985314 * z_val
+    gl = -0.9692660 * x_val + 1.8760108 * y_val + 0.0415560 * z_val
+    bl = 0.0556434 * x_val - 0.2040259 * y_val + 1.0572252 * z_val
+    return (
+        _linear_to_srgb_byte(rl),
+        _linear_to_srgb_byte(gl),
+        _linear_to_srgb_byte(bl),
+    )
+
+
+def _compute_lab_stats_python(
+    rgb_img: Image.Image,
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    raw = rgb_img.tobytes()
+    pixel_count = len(raw) // 3
+    if pixel_count <= 0:
+        return ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+
+    sum_l = 0.0
+    sum_a = 0.0
+    sum_b = 0.0
+    sum_l2 = 0.0
+    sum_a2 = 0.0
+    sum_b2 = 0.0
+
+    for offset in range(0, len(raw), 3):
+        l_val, a_val, b_val = _srgb_to_lab_pixel(raw[offset], raw[offset + 1], raw[offset + 2])
+        sum_l += l_val
+        sum_a += a_val
+        sum_b += b_val
+        sum_l2 += l_val * l_val
+        sum_a2 += a_val * a_val
+        sum_b2 += b_val * b_val
+
+    inv_n = 1.0 / pixel_count
+    mean_l = sum_l * inv_n
+    mean_a = sum_a * inv_n
+    mean_b = sum_b * inv_n
+    std_l = math.sqrt(max(0.0, sum_l2 * inv_n - mean_l * mean_l))
+    std_a = math.sqrt(max(0.0, sum_a2 * inv_n - mean_a * mean_a))
+    std_b = math.sqrt(max(0.0, sum_b2 * inv_n - mean_b * mean_b))
+    return ((mean_l, mean_a, mean_b), (std_l, std_a, std_b))
+
+
+def _match_frame_color_lab_python(
+    src_rgb: Image.Image,
+    anchor_rgb: Image.Image,
+    strength: float,
+    *,
+    same_image: bool,
+) -> tuple[
+    Image.Image, tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]
+]:
+    src_means, src_stds = _compute_lab_stats_python(src_rgb)
+    if same_image:
+        anc_means, anc_stds = src_means, src_stds
+    else:
+        anc_means, anc_stds = _compute_lab_stats_python(anchor_rgb)
+
+    if strength == 0.0:
+        return src_rgb, anc_means, src_means, src_means
+
+    ratio_l = _clamp_scale_ratio(anc_stds[0], src_stds[0])
+    ratio_a = _clamp_scale_ratio(anc_stds[1], src_stds[1])
+    ratio_b = _clamp_scale_ratio(anc_stds[2], src_stds[2])
+    one_minus_s = 1.0 - strength
+
+    raw = src_rgb.tobytes()
+    out_buf = bytearray(len(raw))
+    sum_l = 0.0
+    sum_a = 0.0
+    sum_b = 0.0
+    pixel_count = len(raw) // 3
+
+    for offset in range(0, len(raw), 3):
+        l_val, a_val, b_val = _srgb_to_lab_pixel(raw[offset], raw[offset + 1], raw[offset + 2])
+        trans_l = (l_val - src_means[0]) * ratio_l + anc_means[0]
+        trans_a = (a_val - src_means[1]) * ratio_a + anc_means[1]
+        trans_b = (b_val - src_means[2]) * ratio_b + anc_means[2]
+
+        new_l = min(100.0, max(0.0, one_minus_s * l_val + strength * trans_l))
+        new_a = min(127.0, max(-128.0, one_minus_s * a_val + strength * trans_a))
+        new_b = min(127.0, max(-128.0, one_minus_s * b_val + strength * trans_b))
+
+        sum_l += new_l
+        sum_a += new_a
+        sum_b += new_b
+        out_r, out_g, out_b = _lab_to_srgb_pixel(new_l, new_a, new_b)
+        out_buf[offset] = out_r
+        out_buf[offset + 1] = out_g
+        out_buf[offset + 2] = out_b
+
+    out_img = Image.frombytes("RGB", src_rgb.size, bytes(out_buf))
+    inv_n = 1.0 / max(1, pixel_count)
+    after_means = (sum_l * inv_n, sum_a * inv_n, sum_b * inv_n)
+    return out_img, anc_means, src_means, after_means
+
+
+def _get_cms_lab_transforms() -> tuple[Any, Any] | None:
+    cached: Any = getattr(_CMS_THREAD_LOCAL, "lab_transforms", None)
+    if cached is not None:
+        return (cached[0], cached[1])
+    if getattr(_CMS_THREAD_LOCAL, "cms_unavailable", False) or _pil_image_cms is None:
+        _CMS_THREAD_LOCAL.cms_unavailable = True
+        return None
+
+    try:
+        srgb_profile = _pil_image_cms.createProfile("sRGB")
+        lab_profile = _pil_image_cms.createProfile("LAB")
+        rgb_to_lab = _pil_image_cms.buildTransformFromOpenProfiles(
+            srgb_profile,
+            lab_profile,
+            "RGB",
+            "LAB",
+            renderingIntent=_pil_image_cms.Intent.RELATIVE_COLORIMETRIC,
+            flags=_pil_image_cms.Flags.NONE,
+        )
+        lab_to_rgb = _pil_image_cms.buildTransformFromOpenProfiles(
+            lab_profile,
+            srgb_profile,
+            "LAB",
+            "RGB",
+            renderingIntent=_pil_image_cms.Intent.RELATIVE_COLORIMETRIC,
+            flags=_pil_image_cms.Flags.NONE,
+        )
+    except (_pil_image_cms.PyCMSError, OSError, RuntimeError, ValueError):
+        _CMS_THREAD_LOCAL.cms_unavailable = True
+        return None
+
+    pair = (rgb_to_lab, lab_to_rgb)
+    _CMS_THREAD_LOCAL.lab_transforms = pair
+    return pair
+
+
+def _lab_stat_to_cielab_means(stat: ImageStat.Stat) -> tuple[float, float, float]:
+    return (
+        float(stat.mean[0]) * _LAB_L_BYTE_TO_STAR,
+        float(stat.mean[1]) - _LAB_AB_BYTE_OFFSET,
+        float(stat.mean[2]) - _LAB_AB_BYTE_OFFSET,
+    )
+
+
+def _build_reinhard_channel_lut(
+    src_mean: float,
+    anchor_mean: float,
+    scale_ratio: float,
+    strength: float,
+    *,
+    bias_toward_anchor: bool = False,
+) -> list[int]:
+    lut: list[int] = []
+    one_minus_s = 1.0 - strength
+    for val in range(256):
+        transferred = (val - src_mean) * scale_ratio + anchor_mean
+        blended = one_minus_s * val + strength * transferred
+        if bias_toward_anchor:
+            if anchor_mean < src_mean and blended < val:
+                rounded = math.floor(blended)
+            elif anchor_mean > src_mean and blended > val:
+                rounded = math.ceil(blended)
+            else:
+                rounded = round(blended)
+        else:
+            rounded = round(blended)
+        lut.append(0 if rounded < 0 else 255 if rounded > 255 else rounded)
+    return lut
+
+
+def _match_frame_color_lab_cms(
+    src_rgb: Image.Image,
+    anchor_rgb: Image.Image,
+    strength: float,
+    *,
+    same_image: bool,
+    rgb_to_lab: Any,
+    lab_to_rgb: Any,
+) -> tuple[
+    Image.Image, tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]
+]:
+    assert _pil_image_cms is not None
+    src_lab = _pil_image_cms.applyTransform(src_rgb, rgb_to_lab)
+    if src_lab is None:
+        raise RigSlateError(
+            "LittleCMS sRGB-to-LAB conversion returned no image.",
+            error_code="MEDIA_PIPELINE_ERROR",
+            status_code=500,
+            primary_action="Inspect Media Logs",
+        )
+    src_stat = ImageStat.Stat(src_lab)
+
+    if same_image:
+        anc_stat = src_stat
+    else:
+        anc_lab = _pil_image_cms.applyTransform(anchor_rgb, rgb_to_lab)
+        if anc_lab is None:
+            raise RigSlateError(
+                "LittleCMS anchor sRGB-to-LAB conversion returned no image.",
+                error_code="MEDIA_PIPELINE_ERROR",
+                status_code=500,
+                primary_action="Inspect Media Logs",
+            )
+        anc_stat = ImageStat.Stat(anc_lab)
+
+    src_means_lab = _lab_stat_to_cielab_means(src_stat)
+    anc_means_lab = _lab_stat_to_cielab_means(anc_stat)
+    if strength == 0.0:
+        return src_rgb, anc_means_lab, src_means_lab, src_means_lab
+
+    ratio_l = _clamp_scale_ratio(
+        float(anc_stat.stddev[0]) * _LAB_L_BYTE_TO_STAR,
+        float(src_stat.stddev[0]) * _LAB_L_BYTE_TO_STAR,
+    )
+    ratio_a = _clamp_scale_ratio(float(anc_stat.stddev[1]), float(src_stat.stddev[1]))
+    ratio_b = _clamp_scale_ratio(float(anc_stat.stddev[2]), float(src_stat.stddev[2]))
+
+    lut_l = _build_reinhard_channel_lut(
+        float(src_stat.mean[0]),
+        float(anc_stat.mean[0]),
+        ratio_l,
+        strength,
+    )
+    lut_a = _build_reinhard_channel_lut(
+        float(src_stat.mean[1]),
+        float(anc_stat.mean[1]),
+        ratio_a,
+        strength,
+    )
+    lut_b = _build_reinhard_channel_lut(
+        float(src_stat.mean[2]),
+        float(anc_stat.mean[2]),
+        ratio_b,
+        strength,
+    )
+
+    matched_lab = src_lab.point(lut_l + lut_a + lut_b)
+    after_stat = ImageStat.Stat(matched_lab)
+    after_means_lab = _lab_stat_to_cielab_means(after_stat)
+
+    delta_e_before = _cie76_delta_e(src_means_lab, anc_means_lab)
+    delta_e_after = _cie76_delta_e(after_means_lab, anc_means_lab)
+
+    if delta_e_before > 0.5 and delta_e_after >= delta_e_before:
+        lut_l = _build_reinhard_channel_lut(
+            float(src_stat.mean[0]),
+            float(anc_stat.mean[0]),
+            ratio_l,
+            strength,
+            bias_toward_anchor=abs(float(anc_stat.mean[0]) - float(src_stat.mean[0])) > 0.25,
+        )
+        lut_a = _build_reinhard_channel_lut(
+            float(src_stat.mean[1]),
+            float(anc_stat.mean[1]),
+            ratio_a,
+            strength,
+            bias_toward_anchor=abs(float(anc_stat.mean[1]) - float(src_stat.mean[1])) > 0.25,
+        )
+        lut_b = _build_reinhard_channel_lut(
+            float(src_stat.mean[2]),
+            float(anc_stat.mean[2]),
+            ratio_b,
+            strength,
+            bias_toward_anchor=abs(float(anc_stat.mean[2]) - float(src_stat.mean[2])) > 0.25,
+        )
+        matched_lab = src_lab.point(lut_l + lut_a + lut_b)
+        after_stat = ImageStat.Stat(matched_lab)
+        after_means_lab = _lab_stat_to_cielab_means(after_stat)
+
+    if lut_l == _IDENTITY_BYTE_LUT and lut_a == _IDENTITY_BYTE_LUT and lut_b == _IDENTITY_BYTE_LUT:
+        return src_rgb, anc_means_lab, src_means_lab, src_means_lab
+
+    out_rgb = _pil_image_cms.applyTransform(matched_lab, lab_to_rgb)
+    if out_rgb is None:
+        raise RigSlateError(
+            "LittleCMS LAB-to-sRGB conversion returned no image.",
+            error_code="MEDIA_PIPELINE_ERROR",
+            status_code=500,
+            primary_action="Inspect Media Logs",
+        )
+    return out_rgb, anc_means_lab, src_means_lab, after_means_lab
+
+
+def _write_atomic_png_sync(image: Image.Image, output_path: Path) -> None:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{output_path.stem}.",
+        suffix=".tmp.png",
+        dir=str(output_path.parent),
+    )
+    os.close(tmp_fd)
+    tmp_path = Path(tmp_name)
+    try:
+        image.save(tmp_path, format="PNG", compress_level=1)
+        os.replace(tmp_path, output_path)
+    except BaseException:
+        _unlink_quietly(tmp_path)
+        raise
+
+
+def _copy_frame_atomic_sync(source_path: Path, output_path: Path) -> None:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{output_path.stem}.",
+        suffix=".tmp.png",
+        dir=str(output_path.parent),
+    )
+    os.close(tmp_fd)
+    tmp_path = Path(tmp_name)
+    try:
+        shutil.copyfile(source_path, tmp_path)
+        os.replace(tmp_path, output_path)
+    except BaseException:
+        _unlink_quietly(tmp_path)
+        raise
+
+
+def match_frame_color_lab(
+    source_frame_path: Path,
+    anchor_frame_path: Path,
+    output_path: Path,
+    strength: float = LAB_MATCH_DEFAULT_STRENGTH,
+) -> dict[str, float]:
+    """Match a continuation frame's CIELAB luminance and color distribution to an anchor frame."""
+    if isinstance(strength, bool) or not isinstance(strength, (int, float)):
+        raise ValueError(f"strength must be a numeric float, got {strength!r}")
+    raw_strength = float(strength)
+    if not math.isfinite(raw_strength):
+        raise ValueError(f"strength must be finite, got {strength!r}")
+    clamped_strength = min(1.0, max(0.0, raw_strength))
+
+    if not source_frame_path.is_file():
+        raise FileNotFoundError(f"Source frame does not exist: {source_frame_path}")
+    if not anchor_frame_path.is_file():
+        raise FileNotFoundError(f"Anchor frame does not exist: {anchor_frame_path}")
+
+    try:
+        with Image.open(source_frame_path) as src_opened:
+            src_format = src_opened.format
+            src_rgb = src_opened.convert("RGB")
+    except (OSError, UnidentifiedImageError) as exc:
+        raise RigSlateError(
+            "Source frame could not be decoded for CIELAB color matching.",
+            error_code="MEDIA_PIPELINE_ERROR",
+            status_code=422,
+            primary_action="Inspect Media Logs",
+            diagnostic_detail=str(exc),
+        ) from exc
+
+    try:
+        same_file = source_frame_path.resolve() == anchor_frame_path.resolve()
+    except OSError:
+        same_file = False
+
+    if same_file:
+        anchor_rgb = src_rgb
+    else:
+        try:
+            with Image.open(anchor_frame_path) as anc_opened:
+                anchor_rgb = anc_opened.convert("RGB")
+        except (OSError, UnidentifiedImageError) as exc:
+            raise RigSlateError(
+                "Anchor frame could not be decoded for CIELAB color matching.",
+                error_code="MEDIA_PIPELINE_ERROR",
+                status_code=422,
+                primary_action="Inspect Media Logs",
+                diagnostic_detail=str(exc),
+            ) from exc
+
+    cms_pair = _get_cms_lab_transforms()
+    if cms_pair is not None:
+        rgb_to_lab, lab_to_rgb = cms_pair
+        out_rgb, anc_means, before_means, after_means = _match_frame_color_lab_cms(
+            src_rgb,
+            anchor_rgb,
+            clamped_strength,
+            same_image=same_file,
+            rgb_to_lab=rgb_to_lab,
+            lab_to_rgb=lab_to_rgb,
+        )
+    else:
+        out_rgb, anc_means, before_means, after_means = _match_frame_color_lab_python(
+            src_rgb,
+            anchor_rgb,
+            clamped_strength,
+            same_image=same_file,
+        )
+
+    if clamped_strength == 0.0:
+        if src_format == "PNG" or output_path.suffix.lower() != ".png":
+            _copy_frame_atomic_sync(source_frame_path, output_path)
+        else:
+            _write_atomic_png_sync(src_rgb, output_path)
+        delta_e_before = _cie76_delta_e(before_means, anc_means)
+        return {
+            "anchor_l_mean": round(anc_means[0], 4),
+            "before_l_mean": round(before_means[0], 4),
+            "after_l_mean": round(before_means[0], 4),
+            "delta_e_before": round(delta_e_before, 4),
+            "delta_e_after": round(delta_e_before, 4),
+            "strength": 0.0,
+        }
+
+    _write_atomic_png_sync(out_rgb, output_path)
+    delta_e_before = _cie76_delta_e(before_means, anc_means)
+    delta_e_after = _cie76_delta_e(after_means, anc_means)
+    return {
+        "anchor_l_mean": round(anc_means[0], 4),
+        "before_l_mean": round(before_means[0], 4),
+        "after_l_mean": round(after_means[0], 4),
+        "delta_e_before": round(delta_e_before, 4),
+        "delta_e_after": round(delta_e_after, 4),
+        "strength": round(clamped_strength, 4),
+    }
+
+
+async def match_frame_color_lab_async(
+    source_frame_path: Path,
+    anchor_frame_path: Path,
+    output_path: Path,
+    strength: float = LAB_MATCH_DEFAULT_STRENGTH,
+) -> dict[str, float]:
+    """Run CIELAB color and luminance drift matching on a worker thread."""
+    return await asyncio.to_thread(
+        match_frame_color_lab,
+        source_frame_path,
+        anchor_frame_path,
+        output_path,
+        strength,
+    )
+
+
 def _write_sidecar_json_sync(dest_json: Path, payload: dict[str, Any]) -> Path:
     dest_json.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dest_json.with_suffix(".tmp")
@@ -1502,6 +2014,14 @@ class TimelineClipSpec:
     trim_out_ms: int | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _ClipAudioPlan:
+    has_audio: bool
+    can_normalize: bool
+    bound_end_sec: float | None
+    snapped_dur_sec: float
+
+
 def _is_non_negative_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
@@ -1511,6 +2031,190 @@ def _find_missing_clip_path_sync(paths: list[Path]) -> Path | None:
         if not path.is_file():
             return path
     return None
+
+
+def _escape_concat_demuxer_path(path: Path) -> str:
+    escaped = path.as_posix().replace("'", "'\\''")
+    return f"file '{escaped}'"
+
+
+async def _probe_reel_clip_audio_plans(
+    clips: list[TimelineClipSpec],
+    *,
+    target_fps: int,
+    normalize_loudness: bool,
+) -> list[_ClipAudioPlan]:
+    unique_paths = list(dict.fromkeys(clip.source_path for clip in clips))
+    sem = asyncio.Semaphore(_REEL_PROBE_CONCURRENCY)
+    probed_cache: dict[Path, tuple[bool, bool, float | None]] = {}
+
+    async def _probe_one(path: Path) -> tuple[Path, tuple[bool, bool, float | None]]:
+        async with sem:
+            clip_sync, clip_probe = await asyncio.gather(
+                probe_av_sync(path),
+                probe_media(path),
+            )
+            has_a = bool(clip_sync.get("has_audio"))
+            can_norm = False
+            if has_a and normalize_loudness:
+                clip_vol = await detect_audio_volume(path)
+                # Guard loudnorm against all-zero digital silence streams, which trigger
+                # NaN/Inf samples in FFmpeg's EBU R128 filter.
+                can_norm = bool(clip_vol.get("audible"))
+
+            probed_sec = _parse_optional_positive_float(clip_sync.get("video_duration_sec"))
+            if probed_sec is None:
+                probed_duration_ms = clip_probe.get("duration_ms")
+                if (
+                    isinstance(probed_duration_ms, int)
+                    and not isinstance(probed_duration_ms, bool)
+                    and probed_duration_ms > 0
+                ):
+                    probed_sec = probed_duration_ms / 1000.0
+            return path, (has_a, can_norm, probed_sec)
+
+    results = await asyncio.gather(*(_probe_one(path) for path in unique_paths))
+    for path, info in results:
+        probed_cache[path] = info
+
+    min_frame_sec = 1.0 / target_fps
+    plans: list[_ClipAudioPlan] = []
+    for clip in clips:
+        has_a, can_norm, probed_sec = probed_cache[clip.source_path]
+        start_sec = clip.trim_in_ms / 1000.0
+        if clip.trim_out_ms is not None:
+            requested_end_sec = clip.trim_out_ms / 1000.0
+            end_sec = (
+                min(requested_end_sec, probed_sec) if probed_sec is not None else requested_end_sec
+            )
+        else:
+            end_sec = probed_sec if probed_sec is not None else 5.0
+
+        bound_end = end_sec if (clip.trim_out_ms is not None or probed_sec is not None) else None
+        raw_trimmed_sec = max(0.1, end_sec - start_sec)
+        snapped_dur = max(min_frame_sec, round(raw_trimmed_sec * target_fps) / target_fps)
+        plans.append(
+            _ClipAudioPlan(
+                has_audio=has_a,
+                can_normalize=can_norm,
+                bound_end_sec=bound_end,
+                snapped_dur_sec=snapped_dur,
+            )
+        )
+    return plans
+
+
+def _build_reel_batch_filter_complex(
+    batch_clips: list[TimelineClipSpec],
+    batch_audio_plans: list[_ClipAudioPlan] | None,
+    *,
+    global_start_index: int,
+    total_clip_count: int,
+    aligned_width: int,
+    aligned_height: int,
+    target_fps: int,
+    audio_crossfade_ms: int,
+    normalize_loudness: bool,
+) -> str:
+    clip_filters: list[str] = []
+    batch_count = len(batch_clips)
+
+    for local_idx, clip in enumerate(batch_clips):
+        start_sec = clip.trim_in_ms / 1000.0
+        if clip.trim_out_ms is not None:
+            end_sec = clip.trim_out_ms / 1000.0
+            trim_expr = f"trim=start={start_sec:.3f}:end={end_sec:.3f}"
+        else:
+            trim_expr = f"trim=start={start_sec:.3f}"
+
+        clip_filters.append(
+            f"[{local_idx}:v]{trim_expr},setpts=PTS-STARTPTS,"
+            f"scale={aligned_width}:{aligned_height}:force_original_aspect_ratio=decrease,"
+            f"pad={aligned_width}:{aligned_height}:(ow-iw)/2:(oh-ih)/2:color=black,"
+            f"setsar=1,fps={target_fps},format=yuv420p[v{local_idx}]"
+        )
+
+    concat_v_inputs = "".join(f"[v{idx}]" for idx in range(batch_count))
+    clip_filters.append(f"{concat_v_inputs}concat=n={batch_count}:v=1:a=0[vout]")
+
+    if batch_audio_plans is not None:
+        for local_idx, (clip, plan) in enumerate(zip(batch_clips, batch_audio_plans, strict=True)):
+            global_idx = global_start_index + local_idx
+            start_sec = clip.trim_in_ms / 1000.0
+            if plan.has_audio:
+                if plan.bound_end_sec is not None and plan.bound_end_sec > start_sec:
+                    atrim_expr = f"atrim=start={start_sec:.4f}:end={plan.bound_end_sec:.4f}"
+                else:
+                    atrim_expr = f"atrim=start={start_sec:.4f}"
+                audio_chain = (
+                    f"[{local_idx}:a]{atrim_expr},asetpts=PTS-STARTPTS,"
+                    "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
+                )
+                if normalize_loudness and plan.can_normalize:
+                    audio_chain += (
+                        ",loudnorm=I=-18:TP=-1.5:LRA=11,"
+                        "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
+                    )
+                audio_chain += (
+                    f",apad=whole_dur={plan.snapped_dur_sec:.4f},"
+                    f"atrim=0:{plan.snapped_dur_sec:.4f},"
+                    "asetpts=PTS-STARTPTS"
+                )
+            else:
+                audio_chain = (
+                    f"anullsrc=r=48000:cl=stereo,atrim=duration={plan.snapped_dur_sec:.4f},"
+                    "asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo"
+                )
+
+            if audio_crossfade_ms > 0 and total_clip_count > 1:
+                half_fade_sec = round(
+                    min(audio_crossfade_ms / 2000.0, 0.35 * plan.snapped_dur_sec),
+                    4,
+                )
+                if half_fade_sec >= 0.005:
+                    if global_idx > 0:
+                        audio_chain += f",afade=t=in:st=0:d={half_fade_sec:.4f}:curve=tri"
+                    if global_idx < total_clip_count - 1:
+                        fade_out_start = max(0.0, plan.snapped_dur_sec - half_fade_sec)
+                        audio_chain += (
+                            f",afade=t=out:st={fade_out_start:.4f}:d={half_fade_sec:.4f}:curve=tri"
+                        )
+
+            clip_filters.append(f"{audio_chain}[a{local_idx}]")
+
+        if batch_count == 1:
+            clip_filters.append("[a0]apad,asetpts=PTS-STARTPTS[aout]")
+        else:
+            concat_a_inputs = "".join(f"[a{idx}]" for idx in range(batch_count))
+            clip_filters.append(
+                f"{concat_a_inputs}concat=n={batch_count}:v=0:a=1,apad,asetpts=PTS-STARTPTS[aout]"
+            )
+
+    return ";".join(clip_filters)
+
+
+async def _run_reel_ffmpeg_cmd(cmd: list[str], expected_output: Path) -> None:
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, stderr_bytes = await proc.communicate()
+    output_exists = await asyncio.to_thread(expected_output.exists)
+    if proc.returncode != 0 or not output_exists:
+        stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+        raise RigSlateError(
+            f"FFmpeg rough-cut reel export failed with exit code {proc.returncode}.",
+            error_code="MEDIA_PIPELINE_ERROR",
+            status_code=500,
+            primary_action="Inspect Media Logs",
+            diagnostic_detail=stderr_text or None,
+        )
+
+
+def _write_concat_list_sync(list_path: Path, chunk_paths: list[Path]) -> None:
+    content = "\n".join(_escape_concat_demuxer_path(path) for path in chunk_paths) + "\n"
+    list_path.write_text(content, encoding="utf-8")
 
 
 async def export_rough_cut_reel(
@@ -1603,222 +2307,262 @@ async def export_rough_cut_reel(
     await asyncio.to_thread(dest_mp4.parent.mkdir, parents=True, exist_ok=True)
     tmp_path = dest_mp4.with_name(f"{dest_mp4.stem}.tmp.mp4")
 
-    clip_filters: list[str] = []
-    for idx, clip in enumerate(clips):
-        start_sec = clip.trim_in_ms / 1000.0
-        if clip.trim_out_ms is not None:
-            end_sec = clip.trim_out_ms / 1000.0
-            trim_expr = f"trim=start={start_sec:.3f}:end={end_sec:.3f}"
-        else:
-            trim_expr = f"trim=start={start_sec:.3f}"
-
-        clip_filters.append(
-            f"[{idx}:v]{trim_expr},setpts=PTS-STARTPTS,"
-            f"scale={aligned_width}:{aligned_height}:force_original_aspect_ratio=decrease,"
-            f"pad={aligned_width}:{aligned_height}:(ow-iw)/2:(oh-ih)/2:color=black,"
-            f"setsar=1,fps={target_fps},format=yuv420p[v{idx}]"
-        )
-
-    concat_inputs = "".join(f"[v{idx}]" for idx in range(len(clips)))
-    clip_filters.append(f"{concat_inputs}concat=n={len(clips)}:v=1:a=0[vout]")
-
     audible_clip_count = 0
     normalized_clip_count = 0
     use_preserved_audio = include_audio_track and preserve_clip_audio
+    audio_plans: list[_ClipAudioPlan] | None = None
 
     if use_preserved_audio:
-        clip_has_audio: list[bool] = []
-        clip_can_normalize: list[bool] = []
-        clip_end_secs: list[float | None] = []
-        trimmed_secs: list[float] = []
-        for clip in clips:
-            clip_sync, clip_probe = await asyncio.gather(
-                probe_av_sync(clip.source_path),
-                probe_media(clip.source_path),
-            )
-            has_a = bool(clip_sync.get("has_audio"))
-            clip_has_audio.append(has_a)
-
-            if has_a and normalize_loudness:
-                clip_vol = await detect_audio_volume(clip.source_path)
-                # Guard loudnorm against all-zero digital silence streams, which trigger
-                # NaN/Inf samples in FFmpeg's EBU R128 filter.
-                clip_can_normalize.append(bool(clip_vol.get("audible")))
-            else:
-                clip_can_normalize.append(False)
-
-            probed_sec = _parse_optional_positive_float(clip_sync.get("video_duration_sec"))
-            if probed_sec is None:
-                probed_duration_ms = clip_probe.get("duration_ms")
-                if (
-                    isinstance(probed_duration_ms, int)
-                    and not isinstance(probed_duration_ms, bool)
-                    and probed_duration_ms > 0
-                ):
-                    probed_sec = probed_duration_ms / 1000.0
-
-            start_sec = clip.trim_in_ms / 1000.0
-            if clip.trim_out_ms is not None:
-                requested_end_sec = clip.trim_out_ms / 1000.0
-                end_sec = (
-                    min(requested_end_sec, probed_sec)
-                    if probed_sec is not None
-                    else requested_end_sec
-                )
-            else:
-                end_sec = probed_sec if probed_sec is not None else 5.0
-            clip_end_secs.append(
-                end_sec if (clip.trim_out_ms is not None or probed_sec is not None) else None
-            )
-            trimmed_secs.append(max(0.1, end_sec - start_sec))
-
-        audible_clip_count = sum(1 for has_a in clip_has_audio if has_a)
-
-        for idx, clip in enumerate(clips):
-            start_sec = clip.trim_in_ms / 1000.0
-            if clip_has_audio[idx]:
-                bound_end_sec = clip_end_secs[idx]
-                if bound_end_sec is not None and bound_end_sec > start_sec:
-                    atrim_expr = f"atrim=start={start_sec:.4f}:end={bound_end_sec:.4f}"
-                else:
-                    atrim_expr = f"atrim=start={start_sec:.4f}"
-                audio_chain = (
-                    f"[{idx}:a]{atrim_expr},asetpts=PTS-STARTPTS,"
-                    "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
-                )
-                if normalize_loudness and clip_can_normalize[idx]:
-                    audio_chain += (
-                        ",loudnorm=I=-18:TP=-1.5:LRA=11,"
-                        "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
-                    )
-                    normalized_clip_count += 1
-                clip_filters.append(f"{audio_chain}[a{idx}]")
-            else:
-                clip_filters.append(
-                    f"anullsrc=r=48000:cl=stereo,atrim=duration={trimmed_secs[idx]:.4f},"
-                    f"asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a{idx}]"
-                )
-
-        total_video_sec = max(0.1, sum(trimmed_secs))
-        bounded_pad = (
-            f"apad=whole_dur={total_video_sec:.4f},"
-            f"atrim=0:{total_video_sec:.4f},"
-            "asetpts=PTS-STARTPTS"
+        audio_plans = await _probe_reel_clip_audio_plans(
+            clips,
+            target_fps=target_fps,
+            normalize_loudness=normalize_loudness,
+        )
+        audible_clip_count = sum(1 for plan in audio_plans if plan.has_audio)
+        normalized_clip_count = sum(
+            1
+            for plan in audio_plans
+            if plan.has_audio and normalize_loudness and plan.can_normalize
         )
 
-        if len(clips) == 1:
-            clip_filters.append(f"[a0]{bounded_pad}[aout]")
-        elif audio_crossfade_ms == 0:
-            concat_a_inputs = "".join(f"[a{idx}]" for idx in range(len(clips)))
-            clip_filters.append(
-                f"{concat_a_inputs}concat=n={len(clips)}:v=0:a=1,{bounded_pad}[aout]"
-            )
-        else:
-            prev_label = "[a0]"
-            accum_sec = trimmed_secs[0]
-            for idx in range(1, len(clips)):
-                xfade_sec = round(
-                    min(audio_crossfade_ms / 1000.0, 0.35 * min(accum_sec, trimmed_secs[idx])),
-                    4,
-                )
-                if xfade_sec >= 0.01:
-                    join_expr = f"acrossfade=d={xfade_sec:.4f}:c1=tri:c2=tri"
-                    accum_sec = accum_sec + trimmed_secs[idx] - xfade_sec
-                else:
-                    join_expr = "concat=n=2:v=0:a=1"
-                    accum_sec = accum_sec + trimmed_secs[idx]
-
-                if idx == len(clips) - 1:
-                    clip_filters.append(f"{prev_label}[a{idx}]{join_expr},{bounded_pad}[aout]")
-                else:
-                    next_label = f"[ax{idx}]"
-                    clip_filters.append(f"{prev_label}[a{idx}]{join_expr}{next_label}")
-                    prev_label = next_label
-
-    filter_complex = ";".join(clip_filters)
-
-    cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
-    for clip in clips:
-        cmd.extend(["-i", str(clip.source_path)])
-
-    if include_audio_track and not preserve_clip_audio:
-        # Silent stereo track ensures players requiring A/V muxing accept video-only takes.
-        cmd.extend(
-            [
-                "-f",
-                "lavfi",
-                "-i",
-                "anullsrc=channel_layout=stereo:sample_rate=48000",
-            ]
-        )
-
-    cmd.extend(["-filter_complex", filter_complex, "-map", "[vout]"])
-
-    if use_preserved_audio:
-        # apad + -shortest keeps full concatenated video length across acrossfade overlaps.
-        cmd.extend(
-            [
-                "-map",
-                "[aout]",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-ar",
-                "48000",
-                "-ac",
-                "2",
-                "-shortest",
-            ]
-        )
-    elif include_audio_track:
-        audio_input_idx = len(clips)
-        cmd.extend(
-            [
-                "-map",
-                f"{audio_input_idx}:a",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                "-shortest",
-            ]
-        )
-
-    cmd.extend(
-        [
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-            str(tmp_path),
-        ]
-    )
-
+    tmp_chunk_dir: Path | None = None
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr_bytes = await proc.communicate()
-        tmp_exists = await asyncio.to_thread(tmp_path.exists)
-        if proc.returncode != 0 or not tmp_exists:
-            stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
-            raise RigSlateError(
-                f"FFmpeg rough-cut reel export failed with exit code {proc.returncode}.",
-                error_code="MEDIA_PIPELINE_ERROR",
-                status_code=500,
-                primary_action="Inspect Media Logs",
-                diagnostic_detail=stderr_text or None,
+        if len(clips) <= _REEL_CHUNK_CLIP_LIMIT:
+            filter_complex = _build_reel_batch_filter_complex(
+                clips,
+                audio_plans,
+                global_start_index=0,
+                total_clip_count=len(clips),
+                aligned_width=aligned_width,
+                aligned_height=aligned_height,
+                target_fps=target_fps,
+                audio_crossfade_ms=audio_crossfade_ms,
+                normalize_loudness=normalize_loudness,
             )
+
+            cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
+            for clip in clips:
+                cmd.extend(["-i", str(clip.source_path)])
+
+            if include_audio_track and not preserve_clip_audio:
+                # Silent stereo track ensures players requiring A/V muxing accept video-only takes.
+                cmd.extend(
+                    [
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "anullsrc=channel_layout=stereo:sample_rate=48000",
+                    ]
+                )
+
+            cmd.extend(["-filter_complex", filter_complex, "-map", "[vout]"])
+
+            if use_preserved_audio:
+                cmd.extend(
+                    [
+                        "-map",
+                        "[aout]",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "192k",
+                        "-ar",
+                        "48000",
+                        "-ac",
+                        "2",
+                        "-shortest",
+                    ]
+                )
+            elif include_audio_track:
+                audio_input_idx = len(clips)
+                cmd.extend(
+                    [
+                        "-map",
+                        f"{audio_input_idx}:a",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "128k",
+                        "-shortest",
+                    ]
+                )
+
+            cmd.extend(
+                [
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-movflags",
+                    "+faststart",
+                    str(tmp_path),
+                ]
+            )
+            await _run_reel_ffmpeg_cmd(cmd, tmp_path)
+        else:
+            # Chunk long reels (up to 100 clips / multi-minute films) into bounded intermediate
+            # MKV segments with uncompressed PCM audio to avoid CLI length limits, high decoder
+            # RAM usage, and cumulative AAC priming drift.
+            tmp_chunk_dir = Path(
+                await asyncio.to_thread(
+                    tempfile.mkdtemp,
+                    prefix="rigslate_reel_chunks_",
+                    dir=str(dest_mp4.parent),
+                )
+            )
+            chunk_paths: list[Path] = []
+            chunk_video_durations: list[float] = []
+
+            for batch_start in range(0, len(clips), _REEL_CHUNK_CLIP_LIMIT):
+                batch_end = min(len(clips), batch_start + _REEL_CHUNK_CLIP_LIMIT)
+                batch_clips = clips[batch_start:batch_end]
+                batch_plans = (
+                    audio_plans[batch_start:batch_end] if audio_plans is not None else None
+                )
+                chunk_path = tmp_chunk_dir / f"chunk_{batch_start:04d}.mkv"
+                batch_filter = _build_reel_batch_filter_complex(
+                    batch_clips,
+                    batch_plans,
+                    global_start_index=batch_start,
+                    total_clip_count=len(clips),
+                    aligned_width=aligned_width,
+                    aligned_height=aligned_height,
+                    target_fps=target_fps,
+                    audio_crossfade_ms=audio_crossfade_ms,
+                    normalize_loudness=normalize_loudness,
+                )
+                chunk_cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
+                for clip in batch_clips:
+                    chunk_cmd.extend(["-i", str(clip.source_path)])
+                chunk_cmd.extend(["-filter_complex", batch_filter, "-map", "[vout]"])
+                if use_preserved_audio:
+                    chunk_cmd.extend(
+                        [
+                            "-map",
+                            "[aout]",
+                            "-c:a",
+                            "pcm_s16le",
+                            "-ar",
+                            "48000",
+                            "-ac",
+                            "2",
+                            "-shortest",
+                        ]
+                    )
+                else:
+                    chunk_cmd.append("-an")
+                chunk_cmd.extend(
+                    [
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "veryfast",
+                        "-crf",
+                        "14",
+                        "-pix_fmt",
+                        "yuv420p",
+                        str(chunk_path),
+                    ]
+                )
+                await _run_reel_ffmpeg_cmd(chunk_cmd, chunk_path)
+                chunk_paths.append(chunk_path)
+                if use_preserved_audio:
+                    chunk_sync = await probe_av_sync(chunk_path)
+                    chunk_v_dur = _parse_optional_positive_float(
+                        chunk_sync.get("video_duration_sec")
+                    )
+                    if chunk_v_dur is not None:
+                        chunk_video_durations.append(chunk_v_dur)
+
+            concat_list_path = tmp_chunk_dir / "chunks.txt"
+            await asyncio.to_thread(_write_concat_list_sync, concat_list_path, chunk_paths)
+
+            stitch_cmd: list[str] = [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(concat_list_path),
+            ]
+            if include_audio_track and not preserve_clip_audio:
+                stitch_cmd.extend(
+                    [
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "anullsrc=channel_layout=stereo:sample_rate=48000",
+                    ]
+                )
+
+            stitch_cmd.extend(["-map", "0:v:0"])
+            if use_preserved_audio:
+                if len(chunk_video_durations) == len(chunk_paths) and chunk_video_durations:
+                    exact_total_sec = sum(chunk_video_durations)
+                    audio_tail_filter = (
+                        f"apad=whole_dur={exact_total_sec:.4f},"
+                        f"atrim=0:{exact_total_sec:.4f},"
+                        "asetpts=PTS-STARTPTS"
+                    )
+                else:
+                    audio_tail_filter = "apad,asetpts=PTS-STARTPTS"
+                stitch_cmd.extend(
+                    [
+                        "-map",
+                        "0:a:0",
+                        "-af",
+                        audio_tail_filter,
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "192k",
+                        "-ar",
+                        "48000",
+                        "-ac",
+                        "2",
+                        "-shortest",
+                    ]
+                )
+            elif include_audio_track:
+                stitch_cmd.extend(
+                    [
+                        "-map",
+                        "1:a",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "128k",
+                        "-shortest",
+                    ]
+                )
+            else:
+                stitch_cmd.append("-an")
+
+            stitch_cmd.extend(
+                [
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-movflags",
+                    "+faststart",
+                    str(tmp_path),
+                ]
+            )
+            await _run_reel_ffmpeg_cmd(stitch_cmd, tmp_path)
 
         await asyncio.to_thread(os.replace, tmp_path, dest_mp4)
     except BaseException:
         await asyncio.to_thread(_unlink_quietly, tmp_path)
         raise
+    finally:
+        if tmp_chunk_dir is not None:
+            await asyncio.to_thread(_rmtree_quietly, tmp_chunk_dir)
 
     codec_info = await validate_video_codec(dest_mp4)
     probe, av_sync = await asyncio.gather(

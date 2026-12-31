@@ -1245,10 +1245,18 @@ async def test_alembic_0002_upgrade_populate_downgrade_and_reupgrade(
                 ),
             )
 
-    # 4. Re-upgrade cleanly back to head and verify Cycle 3 columns and inserts work again.
-    await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
+    # 4. Re-upgrade to 0002 to verify Cycle 3 columns, then advance to head (0003).
+    await asyncio.to_thread(command.upgrade, alembic_cfg, "0002_cycle3_audio_and_chaining")
     assert _query_alembic_revision(db_path) == "0002_cycle3_audio_and_chaining"
     assert {"parent_shot_id", "parent_take_id"}.issubset(_query_table_columns(db_path, "shots"))
+    assert {"has_audio", "audio_mean_volume_db", "chain_group_id", "chain_index"}.issubset(
+        _query_table_columns(db_path, "takes")
+    )
+    await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
+    assert _query_alembic_revision(db_path) == "0003_cycle5_film_jobs_and_long_video"
+    assert {"parent_shot_id", "parent_take_id", "anchor_frame_asset_id"}.issubset(
+        _query_table_columns(db_path, "shots")
+    )
     assert {"has_audio", "audio_mean_volume_db", "chain_group_id", "chain_index"}.issubset(
         _query_table_columns(db_path, "takes")
     )

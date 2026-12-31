@@ -51,6 +51,7 @@ from rigslate_server.media.ffmpeg import (
     ensure_project_dirs,
     extract_last_frame_png,
     extract_poster_jpeg,
+    match_frame_color_lab_async,
     mux_video_and_audio_atomic,
     prepare_video_for_mmaudio_sync,
     probe_av_sync,
@@ -78,6 +79,8 @@ DEFAULT_AUDIO_NEGATIVE_PROMPT = (
 )
 DEFAULT_AUDIO_STEPS = 25
 DEFAULT_AUDIO_CFG = 4.0
+MAX_AUTO_EXTEND_COUNT = 36
+ANCHOR_DRIFT_MATCH_STRENGTH = 0.65
 _MAX_SEED_EXCLUSIVE = 2**31 - 1
 _PART_SUFFIX_RE = re.compile(r"^(.*?)\s*\(Part\s+(\d+)\)\s*$", re.IGNORECASE)
 _MAX_SHOT_TITLE_LENGTH = 140
@@ -818,12 +821,15 @@ class RenderQueueWorker:
         self._state_lock = asyncio.Lock()
         self._gpu_lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
+        self._startup_task: asyncio.Task[None] | None = None
         self._active_take_id: str | None = None
         self._last_model_signature: str | None = None
         self._eviction_count: int = 0
         self._completed_jobs_count: int = 0
         self._cancelled_take_ids: set[str] = set()
         self._cancel_notified: set[str] = set()
+        self.last_reconciled_take_ids: list[str] = []
+        self.last_reconciled_film_job_ids: list[str] = []
 
     def get_vram_guard_stats(self) -> dict[str, Any]:
         """Return single-GPU eviction and job completion telemetry counters."""
@@ -1051,12 +1057,62 @@ class RenderQueueWorker:
                 "evicted_previous_models": evicted_previous_models,
             }
 
-    def start(self) -> None:
+    async def _reconcile_and_start_loop(self) -> None:
+        try:
+            self.last_reconciled_take_ids = await self.repo.reconcile_interrupted_takes()
+            self.last_reconciled_film_job_ids = await self.repo.reconcile_interrupted_film_jobs()
+            if self.last_reconciled_take_ids or self.last_reconciled_film_job_ids:
+                logger.info(
+                    "Crash recovery reconciled %d interrupted take(s) and %d interrupted "
+                    "film job(s) back to queued state.",
+                    len(self.last_reconciled_take_ids),
+                    len(self.last_reconciled_film_job_ids),
+                    extra={
+                        "reconciled_take_ids": list(self.last_reconciled_take_ids),
+                        "reconciled_film_job_ids": list(self.last_reconciled_film_job_ids),
+                    },
+                )
+                for recovered_take_id in self.last_reconciled_take_ids:
+                    await self.hub.broadcast(
+                        "job.state_changed",
+                        {
+                            "take_id": recovered_take_id,
+                            "status": "queued",
+                            "crash_recovered": True,
+                        },
+                    )
+                if self.last_reconciled_film_job_ids:
+                    await self.hub.broadcast(
+                        "film.recovered",
+                        {
+                            "film_job_ids": list(self.last_reconciled_film_job_ids),
+                            "status": "queued",
+                        },
+                    )
+
+            if not self._stop_event.is_set() and (self._task is None or self._task.done()):
+                self._task = asyncio.create_task(
+                    self._run_loop(),
+                    name="rigslate-render-queue-worker",
+                )
+                self._wakeup.set()
+        finally:
+            if self._startup_task is asyncio.current_task():
+                self._startup_task = None
+
+    def start(self) -> asyncio.Future[None]:
+        if self._startup_task is not None and not self._startup_task.done():
+            return self._startup_task
         if self._task is not None and not self._task.done():
-            return
+            done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            done.set_result(None)
+            return done
         self._stop_event.clear()
-        self._task = asyncio.create_task(self._run_loop(), name="rigslate-render-queue-worker")
-        self._wakeup.set()
+        self._startup_task = asyncio.create_task(
+            self._reconcile_and_start_loop(),
+            name="rigslate-render-queue-worker-startup",
+        )
+        return self._startup_task
 
     def notify(self) -> None:
         self._wakeup.set()
@@ -1064,6 +1120,24 @@ class RenderQueueWorker:
     async def stop(self) -> None:
         self._stop_event.set()
         self._wakeup.set()
+        startup_task = self._startup_task
+        self._startup_task = None
+        if startup_task is not None:
+            try:
+                async with asyncio.timeout(2.0):
+                    await startup_task
+            except TimeoutError:
+                startup_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await startup_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.debug(
+                    "Worker startup reconciliation task exited with error during stop",
+                    exc_info=True,
+                )
+
         task = self._task
         self._task = None
         if task is None:
@@ -1311,7 +1385,10 @@ class RenderQueueWorker:
         seed = int(take["seed"])
         initial_resolved_params = _parse_json_dict(take.get("resolved_params_json"))
         resolved_params = dict(initial_resolved_params)
-        chain_remaining = max(0, _as_int(initial_resolved_params.get("chain_remaining"), 0))
+        chain_remaining = min(
+            MAX_AUTO_EXTEND_COUNT,
+            max(0, _as_int(initial_resolved_params.get("chain_remaining"), 0)),
+        )
         peak_vram_mb: int | None = None
 
         try:
@@ -1395,7 +1472,10 @@ class RenderQueueWorker:
                 1.0,
                 min(10.0, _as_float(merged_params.get("audio_cfg"), DEFAULT_AUDIO_CFG)),
             )
-            auto_extend_count = max(0, _as_int(merged_params.get("auto_extend_count"), 0))
+            auto_extend_count = max(
+                0,
+                min(MAX_AUTO_EXTEND_COUNT, _as_int(merged_params.get("auto_extend_count"), 0)),
+            )
 
             stage1_params = dict(merged_params)
             stage1_params["audio_mode"] = audio_mode
@@ -1518,6 +1598,11 @@ class RenderQueueWorker:
                 resolved_params["chain_remaining"] = chain_remaining
             elif "chain_remaining" in initial_resolved_params:
                 resolved_params["chain_remaining"] = 0
+            raw_drift_correction = initial_resolved_params.get("drift_correction")
+            if isinstance(raw_drift_correction, dict):
+                resolved_params["drift_correction"] = dict(raw_drift_correction)
+            if bool(initial_resolved_params.get("crash_recovered")):
+                resolved_params["crash_recovered"] = True
             resolved_params["enable_audio"] = enable_audio
             resolved_params["upscale_2x"] = upscale_2x
             resolved_params["interpolate_fps"] = interpolate_fps
@@ -2362,7 +2447,10 @@ class RenderQueueWorker:
                 },
             )
 
-            remaining_segments = _as_int(resolved_params.get("chain_remaining"), 0)
+            remaining_segments = min(
+                MAX_AUTO_EXTEND_COUNT,
+                max(0, _as_int(resolved_params.get("chain_remaining"), 0)),
+            )
             if (
                 remaining_segments > 0
                 and not self._is_cancelled(take_id)
@@ -2447,7 +2535,33 @@ class RenderQueueWorker:
     ) -> None:
         take_id = str(take["id"])
         project_id = str(project["id"])
+        effective_chain_remaining = min(MAX_AUTO_EXTEND_COUNT, max(0, chain_remaining))
+        if effective_chain_remaining <= 0:
+            return
+
+        existing_child = await self.repo.find_child_shot_by_parent_take(take_id)
+        if existing_child is not None:
+            logger.info(
+                "Skipping duplicate auto-extend chain because child shot already exists.",
+                extra={
+                    "take_id": take_id,
+                    "existing_child_shot_id": str(existing_child["id"]),
+                },
+            )
+            return
+
         latest_shot = await self.repo.get_shot(str(shot["id"]))
+        raw_anchor_id = (
+            latest_shot.get("anchor_frame_asset_id")
+            or latest_shot.get("start_frame_asset_id")
+            or shot.get("anchor_frame_asset_id")
+            or shot.get("start_frame_asset_id")
+        )
+        anchor_frame_asset_id = (
+            str(raw_anchor_id).strip()
+            if isinstance(raw_anchor_id, str) and raw_anchor_id.strip()
+            else None
+        )
 
         await self.hub.broadcast(
             "job.progress",
@@ -2470,20 +2584,56 @@ class RenderQueueWorker:
         frame_info = await extract_last_frame_png(final_mp4_path, dest_png)
 
         frame_asset_id = f"asset_{uuid.uuid4().hex[:12]}"
+        drift_metrics: dict[str, float] | None = None
         try:
+            if anchor_frame_asset_id is not None:
+                try:
+                    anchor_asset: dict[str, Any] | None = await self.repo.get_asset(
+                        anchor_frame_asset_id,
+                        project_id=project_id,
+                    )
+                except ResourceNotFoundError:
+                    anchor_asset = None
+                    anchor_frame_asset_id = None
+
+                if anchor_asset is not None:
+                    anchor_path, anchor_exists = await asyncio.to_thread(
+                        _resolve_contained_existing_file_sync,
+                        project_root,
+                        str(anchor_asset["rel_path"]),
+                    )
+                    if anchor_exists:
+                        drift_metrics = await match_frame_color_lab_async(
+                            dest_png,
+                            anchor_path,
+                            dest_png,
+                            strength=ANCHOR_DRIFT_MATCH_STRENGTH,
+                        )
+
+            frame_sha256 = (
+                await compute_sha256(dest_png)
+                if drift_metrics is not None
+                else str(frame_info["sha256"])
+            )
+            frame_file_size_bytes = (
+                await asyncio.to_thread(_stat_size_sync, dest_png)
+                if drift_metrics is not None
+                else int(frame_info["file_size_bytes"])
+            )
+
             await self.repo.create_asset(
                 asset_id=frame_asset_id,
                 project_id=project_id,
                 kind="start_frame",
                 rel_path=frame_rel_path,
-                sha256=str(frame_info["sha256"]),
+                sha256=frame_sha256,
                 width=(int(frame_info["width"]) if frame_info.get("width") is not None else None),
                 height=(
                     int(frame_info["height"]) if frame_info.get("height") is not None else None
                 ),
                 duration_ms=None,
                 fps=None,
-                file_size_bytes=int(frame_info["file_size_bytes"]),
+                file_size_bytes=frame_file_size_bytes,
             )
         except BaseException:
             await asyncio.to_thread(_unlink_if_exists_sync, dest_png)
@@ -2559,6 +2709,7 @@ class RenderQueueWorker:
             project_id=project_id,
             title=child_title,
             start_frame_asset_id=frame_asset_id,
+            anchor_frame_asset_id=anchor_frame_asset_id,
             parent_shot_id=str(latest_shot["id"]),
             parent_take_id=take_id,
             prompt=str(latest_shot.get("prompt") or ""),
@@ -2637,7 +2788,9 @@ class RenderQueueWorker:
         next_resolved["enable_audio"] = audio_mode != "off"
         next_resolved["upscale_2x"] = child_params.upscale_2x
         next_resolved["interpolate_fps"] = child_params.interpolate_fps
-        next_resolved["chain_remaining"] = max(0, chain_remaining - 1)
+        next_resolved["chain_remaining"] = max(0, effective_chain_remaining - 1)
+        if drift_metrics is not None:
+            next_resolved["drift_correction"] = dict(drift_metrics)
         if engine_backend in TRAJECTORY_BACKENDS and next_resolved.get("trajectory_frames") is None:
             next_resolved["trajectory_frames"] = _as_int(next_resolved.get("frame_count"), 0)
         if engine_backend == RECAMMASTER_BACKEND and child_params.source_video_asset_id is not None:

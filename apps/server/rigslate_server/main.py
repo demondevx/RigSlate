@@ -288,7 +288,7 @@ def create_app(
             supervisor=supervisor,
         )
 
-        worker.start()
+        await worker.start()
         try:
             yield
         finally:

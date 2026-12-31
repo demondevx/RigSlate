@@ -142,11 +142,22 @@ const AUDIO_MODE_OPTIONS: ReadonlyArray<{
 const AUTO_EXTEND_OPTIONS: ReadonlyArray<{
   count: number;
   label: string;
+  title: string;
 }> = [
-  { count: 0, label: "1x" },
-  { count: 1, label: "2x" },
-  { count: 2, label: "3x" },
-  { count: 5, label: "6x" },
+  { count: 0, label: "1x", title: "Single clip without chaining" },
+  { count: 1, label: "2x", title: "2 chained segments" },
+  { count: 2, label: "3x", title: "3 chained segments" },
+  { count: 5, label: "6x", title: "6 chained segments" },
+  {
+    count: 11,
+    label: "12x (1 min)",
+    title: "12 chained segments (~1 min continuous at 5s)",
+  },
+  {
+    count: 35,
+    label: "36x (3 min)",
+    title: "36 chained segments (~3 min continuous at 5s)",
+  },
 ];
 
 const INTERPOLATE_FPS_OPTIONS: ReadonlyArray<{
@@ -579,10 +590,13 @@ export function ShotInspector({
       ? params.auto_extend_count
       : 0;
 
+  const chainedTotalSeconds = (autoExtendCount + 1) * params.duration_sec;
   const autoExtendSummary =
     autoExtendCount === 0
       ? "Single clip"
-      : `~${(autoExtendCount + 1) * params.duration_sec}s chained`;
+      : chainedTotalSeconds >= 60
+        ? `~${Math.floor(chainedTotalSeconds / 60)}m ${String(chainedTotalSeconds % 60).padStart(2, "0")}s chained`
+        : `~${chainedTotalSeconds}s chained`;
 
   const presetNeedsDownload =
     preset !== null &&
@@ -1391,31 +1405,44 @@ export function ShotInspector({
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="block text-xs text-[#D8DDE7]">Auto-Extend Sequence</span>
-              <span className="font-mono-tabular text-[11px] text-[#9CA3B2]">
+              <span className="block text-xs text-[#D8DDE7]">
+                Auto-Extend Sequence
+              </span>
+              <span
+                data-testid="inspector-auto-extend-summary"
+                className="font-mono-tabular text-[11px] text-[#9CA3B2]"
+              >
                 {autoExtendSummary}
               </span>
             </div>
             <div
               role="group"
               aria-label="Auto-extend sequence length"
-              className={`grid grid-cols-4 gap-1 ${SEGMENT_TRACK_CLASSES}`}
+              data-testid="inspector-auto-extend-group"
+              className={`grid grid-cols-3 gap-1 ${SEGMENT_TRACK_CLASSES}`}
             >
               {AUTO_EXTEND_OPTIONS.map((option) => {
                 const selected = autoExtendCount === option.count;
+                const isLongForm = option.count >= 11;
                 return (
                   <button
                     key={option.count}
                     type="button"
+                    data-testid={`inspector-auto-extend-${option.count + 1}x`}
+                    title={option.title}
                     disabled={controlsDisabled}
                     aria-pressed={selected}
-                    onClick={() => onParamsChange({ auto_extend_count: option.count })}
+                    onClick={() =>
+                      onParamsChange({ auto_extend_count: option.count })
+                    }
                     className={[
-                      "font-mono-tabular min-h-[44px] sm:min-h-[32px] rounded-lg text-xs font-medium transition-colors",
+                      "font-mono-tabular min-h-[44px] sm:min-h-[32px] whitespace-nowrap rounded-lg px-1.5 text-[11px] font-medium transition-colors",
                       "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]",
                       "disabled:cursor-not-allowed disabled:opacity-45",
                       selected
-                        ? "bg-[#222631] text-[#F2F4F8] shadow-sm"
+                        ? isLongForm
+                          ? "bg-[#222631] text-[#F2F4F8] ring-1 ring-[#E05A2B]/45 shadow-sm"
+                          : "bg-[#222631] text-[#F2F4F8] shadow-sm"
                         : "bg-transparent text-[#8E95A4] enabled:hover:bg-white/[0.04] enabled:hover:text-[#ECEEF2]",
                     ].join(" ")}
                   >
@@ -1424,6 +1451,16 @@ export function ShotInspector({
                 );
               })}
             </div>
+
+            {autoExtendCount >= 1 && (
+              <p
+                data-testid="inspector-drift-guard-note"
+                className="rounded-lg border border-white/[0.06] bg-[#0B0C10]/80 px-2.5 py-1.5 text-[11px] leading-snug text-[#9CA3B2]"
+              >
+                CIELAB color drift control + crash-resume checkpointing enabled
+                across chained segments.
+              </p>
+            )}
           </div>
 
           <div className="space-y-1.5">

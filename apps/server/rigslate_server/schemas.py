@@ -48,6 +48,17 @@ AudioMode = Literal["off", "mmaudio", "ltx_native"]
 AudioCrossfadeMs = Literal[0, 150, 300]
 OutputResolution = Literal["480p", "720p", "1080p", "2k"]
 UpscaleEngine = Literal["seedvr2_3b", "seedvr2_7b", "realesrgan"]
+FilmJobStatus = Literal[
+    "planned",
+    "queued",
+    "running",
+    "exporting",
+    "completed",
+    "paused",
+    "failed",
+    "cancelled",
+]
+FilmLengthPreset = Literal[10, 30, 60, 180]
 
 
 class CameraKeyframeIn(BaseModel):
@@ -82,7 +93,7 @@ class ShotParams(BaseModel):
     )
     audio_steps: int = Field(default=25, ge=8, le=50)
     audio_cfg: float = Field(default=4.0, ge=1.0, le=10.0)
-    auto_extend_count: int = Field(default=0, ge=0, le=12)
+    auto_extend_count: int = Field(default=0, ge=0, le=36)
     enable_audio: bool = False
     output_resolution: OutputResolution | None = None
     upscale_engine: UpscaleEngine = "seedvr2_3b"
@@ -161,6 +172,7 @@ class ShotOut(BaseModel):
     title: str
     sort_order: int
     start_frame_asset_id: str | None = None
+    anchor_frame_asset_id: str | None = None
     hero_take_id: str | None = None
     parent_shot_id: str | None = None
     parent_take_id: str | None = None
@@ -176,7 +188,7 @@ class RenderRequest(BaseModel):
     seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
     tier_override: HardwareTierId | None = None
     params_override: ShotParams | None = None
-    auto_extend_count: int | None = Field(default=None, ge=0, le=12)
+    auto_extend_count: int | None = Field(default=None, ge=0, le=36)
 
 
 class TakeOut(BaseModel):
@@ -216,7 +228,7 @@ class TakeExtendRequest(BaseModel):
     audio_prompt: str | None = Field(default=None, max_length=1000)
     params_override: ShotParams | None = None
     auto_render: bool = False
-    auto_extend_count: int = Field(default=0, ge=0, le=12)
+    auto_extend_count: int = Field(default=0, ge=0, le=36)
     seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
 
 
@@ -469,3 +481,84 @@ class TimelineStateOut(BaseModel):
     default_fps: int
     shots: list[TimelineShotSummaryOut] = Field(default_factory=list)
     exports: list[AssetOut] = Field(default_factory=list)
+
+
+class PlannedShotBeat(BaseModel):
+    index: int = Field(ge=0)
+    title: str
+    beat_role: str
+    prompt: str
+    negative_prompt: str = ""
+    preset_id: str
+    duration_sec: Literal[3, 5] = 5
+    chain_from_previous: bool = False
+    audio_prompt: str = ""
+    estimated_seconds: int = Field(default=0, ge=0)
+
+
+class FilmPlanRequest(BaseModel):
+    title: str | None = None
+    prompt: str = Field(min_length=3, max_length=4000)
+    visual_style: VisualStyle = "live_action_realism"
+    subtle_film_grain: bool = False
+    target_duration_sec: int = Field(default=30, ge=5, le=180)
+    aspect_ratio: AspectRatio = "16:9"
+    output_resolution: OutputResolution | None = "1080p"
+    upscale_engine: UpscaleEngine = "seedvr2_3b"
+    audio_mode: AudioMode = "mmaudio"
+    audio_crossfade_ms: AudioCrossfadeMs = 150
+    engine_backend: EngineBackend = "wan22_i2v"
+    character_ref_asset_ids: list[str] = Field(default_factory=list, max_length=3)
+    tier_override: HardwareTierId | None = None
+
+
+class FilmPlanOut(BaseModel):
+    title: str
+    prompt: str
+    visual_style: VisualStyle
+    target_duration_sec: int
+    actual_duration_sec: int
+    aspect_ratio: AspectRatio
+    output_resolution: OutputResolution | None = None
+    upscale_engine: UpscaleEngine
+    audio_mode: AudioMode
+    audio_crossfade_ms: AudioCrossfadeMs
+    engine_backend: EngineBackend
+    tier_profile: HardwareTierId
+    estimated_total_seconds: int
+    estimated_minutes_label: str
+    character_ref_asset_ids: list[str] = Field(default_factory=list)
+    shots: list[PlannedShotBeat] = Field(default_factory=list)
+
+
+class FilmGenerateRequest(FilmPlanRequest):
+    shots: list[PlannedShotBeat] | None = None
+
+
+class FilmJobOut(BaseModel):
+    id: str
+    project_id: str
+    title: str
+    prompt: str
+    visual_style: VisualStyle
+    target_duration_sec: int
+    aspect_ratio: AspectRatio
+    output_resolution: OutputResolution | None = None
+    upscale_engine: UpscaleEngine
+    audio_mode: AudioMode
+    audio_crossfade_ms: AudioCrossfadeMs
+    engine_backend: EngineBackend
+    character_ref_asset_ids: list[str] = Field(default_factory=list)
+    plan: list[PlannedShotBeat] = Field(default_factory=list)
+    shot_ids: list[str] = Field(default_factory=list)
+    status: FilmJobStatus
+    current_shot_index: int = 0
+    completed_shots_count: int = 0
+    total_shots_count: int = 0
+    estimated_total_seconds: int = 0
+    final_export_asset_id: str | None = None
+    final_export_url: str | None = None
+    error_message: str | None = None
+    created_at: str
+    updated_at: str
+    completed_at: str | None = None
