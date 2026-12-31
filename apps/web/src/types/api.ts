@@ -72,6 +72,99 @@ export type OutputResolution = "480p" | "720p" | "1080p" | "2k";
 
 export type UpscaleEngine = "seedvr2_3b" | "seedvr2_7b" | "realesrgan";
 
+export type FilmJobStatus =
+  | "planned"
+  | "queued"
+  | "running"
+  | "exporting"
+  | "completed"
+  | "paused"
+  | "failed"
+  | "cancelled";
+
+export type FilmLengthPreset = 10 | 30 | 60 | 180;
+
+export interface PlannedShotBeat {
+  index: number;
+  title: string;
+  beat_role: string;
+  prompt: string;
+  negative_prompt: string;
+  preset_id: string;
+  duration_sec: DurationSec;
+  chain_from_previous: boolean;
+  audio_prompt: string;
+  estimated_seconds: number;
+}
+
+export interface FilmPlanRequest {
+  title?: string | null;
+  prompt: string;
+  visual_style: VisualStyle;
+  subtle_film_grain?: boolean;
+  target_duration_sec: number;
+  aspect_ratio: AspectRatio;
+  output_resolution: OutputResolution | null;
+  upscale_engine: UpscaleEngine;
+  audio_mode: AudioMode;
+  audio_crossfade_ms: AudioCrossfadeMs;
+  engine_backend: EngineBackend;
+  character_ref_asset_ids: string[];
+  tier_override?: HardwareTierId | null;
+}
+
+export interface FilmPlanOut {
+  title: string;
+  prompt: string;
+  visual_style: VisualStyle;
+  target_duration_sec: number;
+  actual_duration_sec: number;
+  aspect_ratio: AspectRatio;
+  output_resolution: OutputResolution | null;
+  upscale_engine: UpscaleEngine;
+  audio_mode: AudioMode;
+  audio_crossfade_ms: AudioCrossfadeMs;
+  engine_backend: EngineBackend;
+  tier_profile: HardwareTierId;
+  estimated_total_seconds: number;
+  estimated_minutes_label: string;
+  character_ref_asset_ids: string[];
+  shots: PlannedShotBeat[];
+}
+
+export type FilmGenerateRequest = FilmPlanRequest & {
+  shots?: PlannedShotBeat[] | null;
+};
+
+export interface FilmJobOut {
+  id: string;
+  project_id: string;
+  title: string;
+  prompt: string;
+  visual_style: VisualStyle;
+  target_duration_sec: number;
+  aspect_ratio: AspectRatio;
+  output_resolution: OutputResolution | null;
+  upscale_engine: UpscaleEngine;
+  audio_mode: AudioMode;
+  audio_crossfade_ms: AudioCrossfadeMs;
+  engine_backend: EngineBackend;
+  character_ref_asset_ids: string[];
+  plan: PlannedShotBeat[];
+  shot_ids: string[];
+  status: FilmJobStatus;
+  current_shot_index: number;
+  completed_shots_count: number;
+  total_shots_count: number;
+  estimated_total_seconds: number;
+  final_export_asset_id: string | null;
+  final_export_url: string | null;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
 export interface ShotParams {
   motion_intensity: number;
   speed_curve: SpeedCurve;

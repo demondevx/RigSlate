@@ -54,6 +54,7 @@ import type {
   Asset,
   CameraExtrinsicFrame,
   CameraPreset,
+  FilmJobOut,
   HardwareTierId,
   PresetCategory,
   RemoteEngineTestRequest,
@@ -64,6 +65,7 @@ import type {
   Take,
   VisualStyle,
 } from "../../types/api";
+import { PromptToFilmModal } from "../director/PromptToFilmModal";
 import { ShotInspector } from "../inspector/ShotInspector";
 import { ModelManagerView } from "../models/ModelManagerView";
 import { SetupWizardModal } from "../models/SetupWizardModal";
@@ -341,6 +343,7 @@ export function StudioShell() {
   const [stageNotice, setStageNotice] = useState<string | null>(null);
   const [stageMode, setStageMode] = useState<StageViewMode>("take");
   const [startFrameModalOpen, setStartFrameModalOpen] = useState(false);
+  const [promptToFilmModalOpen, setPromptToFilmModalOpen] = useState(false);
   const [importPresetModalOpen, setImportPresetModalOpen] = useState(false);
   const [cameraEditorTarget, setCameraEditorTarget] = useState<
     "uni3c_3dcam" | "recammaster_v2v" | null
@@ -1949,6 +1952,7 @@ export function StudioShell() {
       activeWorkspaceTab === "studio" &&
       !isSetupWizardVisible &&
       !startFrameModalOpen &&
+      !promptToFilmModalOpen &&
       !importPresetModalOpen &&
       cameraEditorTarget === null,
     onTogglePlay: () => {
@@ -2056,6 +2060,7 @@ export function StudioShell() {
         onRestartEngine={() => restartEngineMutation.mutate()}
         isRestartingEngine={restartEngineMutation.isPending}
         onOpenSetupWizard={() => setSetupWizardOpen(true)}
+        onOpenPromptToFilm={() => setPromptToFilmModalOpen(true)}
         onTestEngineConnection={(payload) =>
           testEngineConnectionMutation.mutateAsync(payload)
         }
@@ -2774,6 +2779,55 @@ export function StudioShell() {
           await deleteCharacterRefMutation.mutateAsync(assetId);
         }}
         onStartFrameGenerated={handleStartFrameGenerated}
+      />
+
+      {/* PROMPT-TO-FILM DIRECTOR MODAL */}
+      <PromptToFilmModal
+        open={promptToFilmModalOpen}
+        onClose={() => setPromptToFilmModalOpen(false)}
+        projectId={effectiveProjectId}
+        projectName={activeProject?.name ?? null}
+        defaultAspectRatio={
+          activeProject?.default_aspect_ratio ?? draft.params.aspect_ratio
+        }
+        presets={presets}
+        systemStatus={systemStatus}
+        characterRefs={characterRefAssets}
+        onUploadCharacterRef={async (file) =>
+          uploadCharacterRefMutation.mutateAsync(file)
+        }
+        onFilmActivity={(event: "started" | "completed" | "resumed", job: FilmJobOut) => {
+          void queryClient.invalidateQueries({ queryKey: ["shots"] });
+          void queryClient.invalidateQueries({ queryKey: ["takes"] });
+          void queryClient.invalidateQueries({ queryKey: ["assets"] });
+          void queryClient.invalidateQueries({ queryKey: ["films"] });
+          void queryClient.invalidateQueries({ queryKey: ["timeline"] });
+          void queryClient.invalidateQueries({ queryKey: ["queue"] });
+          if (event === "started") {
+            setStageNotice(
+              `Started Prompt-to-Film job "${job.title}" (${job.total_shots_count} shots).`,
+            );
+          } else if (event === "resumed") {
+            setStageNotice(`Resumed Prompt-to-Film job "${job.title}".`);
+          } else if (event === "completed") {
+            setStageNotice(
+              `Completed Prompt-to-Film export "${job.title}".`,
+            );
+          }
+        }}
+        onOpenShotsInStudio={(job: FilmJobOut) => {
+          void queryClient.invalidateQueries({ queryKey: ["shots"] });
+          void queryClient.invalidateQueries({ queryKey: ["takes"] });
+          void queryClient.invalidateQueries({ queryKey: ["assets"] });
+          void queryClient.invalidateQueries({ queryKey: ["films"] });
+          void queryClient.invalidateQueries({ queryKey: ["timeline"] });
+          const firstShotId = job.shot_ids[0];
+          if (firstShotId) {
+            setSelectedShotId(firstShotId);
+          }
+          setActiveWorkspaceTab("studio");
+          setPromptToFilmModalOpen(false);
+        }}
       />
 
       {/* CUSTOM CAMERA PRESET IMPORT MODAL */}

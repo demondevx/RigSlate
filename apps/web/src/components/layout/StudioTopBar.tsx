@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clapperboard,
   Cloud,
   Film,
   HardDrive,
@@ -70,6 +71,7 @@ export interface StudioTopBarProps {
   onRestartEngine: () => void;
   isRestartingEngine?: boolean;
   onOpenSetupWizard: () => void;
+  onOpenPromptToFilm?: () => void;
   onTestEngineConnection?: (
     payload: RemoteEngineTestRequest,
   ) => Promise<RemoteEngineTestResult>;
@@ -242,6 +244,7 @@ export function StudioTopBar({
   onRestartEngine,
   isRestartingEngine = false,
   onOpenSetupWizard,
+  onOpenPromptToFilm,
   onTestEngineConnection,
   isTestingEngineConnection = false,
   onSaveRemoteEngine,
@@ -675,8 +678,27 @@ export function StudioTopBar({
           </nav>
         </div>
 
-        {/* RIGHT CLUSTER: Pane Toggles, Setup, Compact Hardware Telemetry Pill */}
+        {/* RIGHT CLUSTER: Prompt-to-Film, Pane Toggles, Setup, Compact Hardware Telemetry Pill */}
         <div className="flex w-full min-w-0 items-center justify-between gap-1.5 lg:w-auto lg:justify-end">
+          <button
+            type="button"
+            data-testid="topbar-prompt-to-film-btn"
+            disabled={!activeProjectId || !onOpenPromptToFilm}
+            onClick={() => onOpenPromptToFilm?.()}
+            title={
+              activeProjectId
+                ? "Plan and render a multi-shot film from a single prompt"
+                : "Select or create a project to use Prompt-to-Film"
+            }
+            className="inline-flex min-h-[44px] sm:min-h-[32px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E05A2B]/45 bg-[#E05A2B]/14 px-2.5 text-xs font-medium text-[#F8B49B] transition-colors enabled:hover:border-[#E05A2B]/75 enabled:hover:bg-[#E05A2B]/24 enabled:hover:text-[#FFFFFF] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Clapperboard
+              className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]"
+              aria-hidden="true"
+            />
+            <span>Prompt-to-Film</span>
+          </button>
+
           {activeTab === "studio" && (
             <div className="hidden shrink-0 items-center gap-0.5 rounded-lg border border-white/[0.06] bg-[#14171E] p-0.5 lg:inline-flex">
               <button
@@ -748,7 +770,7 @@ export function StudioTopBar({
                   className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`}
                   aria-hidden="true"
                 />
-                <span className="min-w-0 truncate font-medium text-[#F2F4F8] lg:max-w-[100px] xl:max-w-[148px]">
+                <span className="min-w-0 truncate font-medium text-[#F2F4F8] lg:max-w-[88px] xl:max-w-[116px] 2xl:max-w-[148px]">
                   {gpuName}
                 </span>
               </span>

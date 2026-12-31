@@ -27,6 +27,7 @@ from rigslate_server.compiler.workflow_compiler import (
     build_grounded_ambient_audio_prompt,
     compile_seedvr2_upscale_workflow,
     compute_oom_fallback,
+    resolve_seedvr2_dimensions,
 )
 from rigslate_server.config import AppConfig, HardwareTierId
 from rigslate_server.db.repositories import Repository
@@ -42,13 +43,17 @@ from rigslate_server.errors import (
     ResourceNotFoundError,
     RigSlateError,
 )
+from rigslate_server.hardware.profiler import probe_hardware
 from rigslate_server.media.ffmpeg import (
+    VALID_AUDIO_CROSSFADE_MS,
+    TimelineClipSpec,
     apply_post_render_enhancements,
     clamp_wan_frame_count,
     compute_sha256,
     crop_and_align_image,
     detect_audio_volume,
     ensure_project_dirs,
+    export_rough_cut_reel,
     extract_last_frame_png,
     extract_poster_jpeg,
     match_frame_color_lab_async,
@@ -213,6 +218,101 @@ def _coerce_start_frame_preference(value: str) -> StartFrameModelPreference:
     if value == "sdxl_turbo":
         return "sdxl_turbo"
     raise RequestValidationError(f"Unsupported start-frame model preference: '{value}'.")
+
+
+def _coerce_visual_style(value: str) -> VisualStyle:
+    cleaned = value.strip().lower()
+    if cleaned == "live_action_realism":
+        return "live_action_realism"
+    if cleaned == "anime_2d":
+        return "anime_2d"
+    if cleaned == "cgi_3d":
+        return "cgi_3d"
+    if cleaned == "cartoon_stylized":
+        return "cartoon_stylized"
+    return "custom_raw"
+
+
+def _parse_json_dict_list(raw: Any) -> list[dict[str, Any]]:
+    if isinstance(raw, list):
+        return [dict(item) for item in raw if isinstance(item, dict)]
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        if isinstance(parsed, list):
+            return [dict(item) for item in parsed if isinstance(item, dict)]
+    return []
+
+
+def _parse_json_str_list(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return [str(item) for item in raw]
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        if isinstance(parsed, list):
+            return [str(item) for item in parsed]
+    return []
+
+
+def _optional_positive_int(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def _optional_positive_float(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return float(value)
+    return None
+
+
+def _resolve_path_sync(raw_path: str) -> Path:
+    return Path(raw_path).resolve()
+
+
+def _is_file_sync(path: Path) -> bool:
+    return path.is_file()
+
+
+def _sanitize_film_slug_suffix(film_id: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", film_id[-8:]).strip("_-")
+    return cleaned or uuid.uuid4().hex[:8]
+
+
+def _read_persisted_tier_override_sync(config: AppConfig) -> HardwareTierId | None:
+    if config.config_file_path.is_file():
+        try:
+            raw = json.loads(config.config_file_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            raw = None
+        if isinstance(raw, dict):
+            raw_override = raw.get("hardware_tier_override")
+            if isinstance(raw_override, str) and raw_override in _TIER_PROFILES:
+                return _coerce_tier(raw_override)
+    if config.hardware_tier_override is not None:
+        return _coerce_tier(config.hardware_tier_override)
+    return None
+
+
+def _resolve_film_export_dimensions(
+    output_resolution: str | None,
+    aspect_ratio: str,
+    active_tier: HardwareTierId,
+) -> tuple[int, int]:
+    if output_resolution == "1080p":
+        return resolve_seedvr2_dimensions("1080p", aspect_ratio)
+    if output_resolution == "2k":
+        return resolve_seedvr2_dimensions("2k", aspect_ratio)
+    if output_resolution == "480p":
+        return resolve_dimensions(aspect_ratio, "tier_low_8g")
+    if output_resolution == "720p":
+        return resolve_dimensions(aspect_ratio, "tier_std_16g")
+    return resolve_dimensions(aspect_ratio, active_tier)
 
 
 def _utc_now_iso() -> str:
@@ -823,6 +923,7 @@ class RenderQueueWorker:
         self._task: asyncio.Task[None] | None = None
         self._startup_task: asyncio.Task[None] | None = None
         self._active_take_id: str | None = None
+        self._active_film_job_id: str | None = None
         self._last_model_signature: str | None = None
         self._eviction_count: int = 0
         self._completed_jobs_count: int = 0
@@ -1236,6 +1337,29 @@ class RenderQueueWorker:
             if claimed is None:
                 if self._stop_event.is_set():
                     break
+                queued_film_job: dict[str, Any] | None = None
+                try:
+                    resumable_jobs = await self.repo.list_resumable_film_jobs()
+                except (RigSlateError, OSError, RuntimeError):
+                    logger.exception("Failed to list resumable film jobs from repository")
+                    resumable_jobs = []
+                for candidate_job in resumable_jobs:
+                    if str(candidate_job.get("status") or "") == "queued":
+                        queued_film_job = candidate_job
+                        break
+
+                if queued_film_job is not None:
+                    film_id = str(queued_film_job["id"])
+                    async with self._state_lock:
+                        self._active_film_job_id = film_id
+                    try:
+                        await self._process_film_job(queued_film_job)
+                    finally:
+                        async with self._state_lock:
+                            if self._active_film_job_id == film_id:
+                                self._active_film_job_id = None
+                    continue
+
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(1.0):
                         await self._wakeup.wait()
@@ -2824,3 +2948,1078 @@ class RenderQueueWorker:
             {"take_id": next_take_id, "status": "queued"},
         )
         self.notify()
+
+    async def _resolve_active_tier(self) -> HardwareTierId:
+        tier_override = await asyncio.to_thread(_read_persisted_tier_override_sync, self.config)
+        if tier_override is not None:
+            return tier_override
+        if self.adapter.engine_id == "mock" or self.config.engine == "mock":
+            return "tier_mid_12g"
+        hardware = await probe_hardware(
+            mock_mode=False,
+            disk_path=self.config.resolved_projects_root,
+            tier_override=None,
+        )
+        return hardware.active_tier
+
+    async def _check_film_should_halt(self, film_id: str) -> bool:
+        if self._stop_event.is_set():
+            return True
+        try:
+            latest_job = await self.repo.get_film_job(film_id)
+        except ResourceNotFoundError:
+            return True
+        return str(latest_job.get("status") or "") in {"cancelled", "paused"}
+
+    async def _fail_film_job(
+        self,
+        *,
+        film_id: str,
+        project_id: str,
+        error_message: str,
+        current_shot_index: int,
+        completed_shots_count: int,
+        total_shots_count: int,
+    ) -> None:
+        if self._stop_event.is_set():
+            return
+        try:
+            latest_job = await self.repo.get_film_job(film_id)
+        except ResourceNotFoundError:
+            return
+        if str(latest_job.get("status") or "") in {"cancelled", "paused"}:
+            return
+
+        cleaned_message = error_message.strip() or "Film generation failed unexpectedly."
+        await self.repo.update_film_job(
+            film_id,
+            {
+                "status": "failed",
+                "error_message": cleaned_message,
+                "current_shot_index": current_shot_index,
+                "completed_shots_count": completed_shots_count,
+            },
+        )
+        await self.hub.broadcast(
+            "film.state_changed",
+            {
+                "film_id": film_id,
+                "project_id": project_id,
+                "status": "failed",
+                "current_shot_index": current_shot_index,
+                "completed_shots_count": completed_shots_count,
+                "total_shots_count": total_shots_count,
+                "error_message": cleaned_message,
+            },
+        )
+
+    def _resolve_film_beat_preset(self, raw_preset_id: str) -> tuple[str, dict[str, Any]]:
+        cleaned = raw_preset_id.strip() or "dolly_push_in"
+        preset = self._preset_lookup(cleaned)
+        if preset is not None:
+            return cleaned, preset
+        fallback = self._preset_lookup("dolly_push_in")
+        if fallback is not None:
+            logger.warning(
+                "Film beat preset '%s' was not found; falling back to 'dolly_push_in'.",
+                cleaned,
+            )
+            return "dolly_push_in", fallback
+        raise InvalidPresetError(f"Camera preset '{cleaned}' was not found.")
+
+    async def _resolve_film_character_refs(
+        self,
+        *,
+        project_id: str,
+        project_root: Path,
+        raw_ref_ids: list[str],
+    ) -> tuple[list[str], list[Path]]:
+        valid_ids: list[str] = []
+        valid_paths: list[Path] = []
+        seen: set[str] = set()
+        for raw_id in raw_ref_ids:
+            cleaned = raw_id.strip()
+            if not cleaned or cleaned in seen:
+                continue
+            try:
+                ref_asset = await self.repo.get_asset(cleaned, project_id=project_id)
+            except ResourceNotFoundError:
+                logger.warning(
+                    "Skipping missing character reference asset during film execution.",
+                    extra={"project_id": project_id, "asset_id": cleaned},
+                )
+                continue
+            if str(ref_asset.get("kind") or "") != "character_ref":
+                continue
+            ref_path, exists = await asyncio.to_thread(
+                _resolve_contained_existing_file_sync,
+                project_root,
+                str(ref_asset["rel_path"]),
+            )
+            if not exists:
+                logger.warning(
+                    "Skipping character reference asset whose file is missing on disk.",
+                    extra={"project_id": project_id, "asset_id": cleaned},
+                )
+                continue
+            seen.add(cleaned)
+            valid_ids.append(cleaned)
+            valid_paths.append(ref_path)
+            if len(valid_ids) >= 3:
+                break
+        return valid_ids, valid_paths
+
+    async def _find_completed_take_for_shot(
+        self,
+        *,
+        shot: dict[str, Any],
+        project_id: str,
+        project_root: Path,
+    ) -> tuple[dict[str, Any], Path] | None:
+        existing_takes = await self.repo.list_takes_for_shot(str(shot["id"]))
+        hero_take_id = shot.get("hero_take_id")
+        ordered_takes = sorted(
+            existing_takes,
+            key=lambda item: (
+                0 if hero_take_id is not None and str(item["id"]) == str(hero_take_id) else 1
+            ),
+        )
+        for take_row in ordered_takes:
+            if str(take_row.get("status") or "") != "completed":
+                continue
+            raw_asset_id = take_row.get("asset_id")
+            if not isinstance(raw_asset_id, str) or not raw_asset_id.strip():
+                continue
+            try:
+                asset_row = await self.repo.get_asset(raw_asset_id.strip(), project_id=project_id)
+            except ResourceNotFoundError:
+                continue
+            mp4_path, exists = await asyncio.to_thread(
+                _resolve_contained_existing_file_sync,
+                project_root,
+                str(asset_row["rel_path"]),
+            )
+            if exists:
+                return take_row, mp4_path
+        return None
+
+    async def _prepare_film_beat_start_frame(
+        self,
+        *,
+        film_id: str,
+        film_short: str,
+        project: dict[str, Any],
+        project_id: str,
+        project_root: Path,
+        idx: int,
+        beat_title: str,
+        beat_prompt: str,
+        beat_neg: str,
+        aspect_ratio: str,
+        active_tier: HardwareTierId,
+        visual_style: VisualStyle,
+        character_ref_paths: list[Path],
+        base_seed: int,
+        can_chain: bool,
+        prev_take_video_path: Path | None,
+        prev_anchor_asset_id: str | None,
+        completed_shots_count: int,
+        total_shots_count: int,
+    ) -> tuple[str, str, dict[str, float] | None]:
+        if can_chain and prev_take_video_path is not None:
+            await self.hub.broadcast(
+                "film.progress",
+                {
+                    "film_id": film_id,
+                    "project_id": project_id,
+                    "stage": "chaining_start_frame",
+                    "current_shot_index": idx,
+                    "completed_shots_count": completed_shots_count,
+                    "total_shots_count": total_shots_count,
+                    "shot_title": beat_title,
+                },
+            )
+            frame_rel_path = f"inputs/frames/film_{film_short}_s{idx + 1}_chain.png"
+            dest_png = await asyncio.to_thread(
+                assert_within_root,
+                project_root / frame_rel_path,
+                project_root,
+            )
+            frame_info = await extract_last_frame_png(prev_take_video_path, dest_png)
+            drift_metrics: dict[str, float] | None = None
+            resolved_anchor_id = prev_anchor_asset_id
+            start_frame_asset_id = f"asset_{uuid.uuid4().hex[:12]}"
+            try:
+                if resolved_anchor_id is not None:
+                    try:
+                        anchor_asset: dict[str, Any] | None = await self.repo.get_asset(
+                            resolved_anchor_id,
+                            project_id=project_id,
+                        )
+                    except ResourceNotFoundError:
+                        anchor_asset = None
+                        resolved_anchor_id = None
+
+                    if anchor_asset is not None:
+                        anchor_path, anchor_exists = await asyncio.to_thread(
+                            _resolve_contained_existing_file_sync,
+                            project_root,
+                            str(anchor_asset["rel_path"]),
+                        )
+                        if anchor_exists:
+                            drift_metrics = await match_frame_color_lab_async(
+                                dest_png,
+                                anchor_path,
+                                dest_png,
+                                strength=ANCHOR_DRIFT_MATCH_STRENGTH,
+                            )
+
+                frame_sha256 = (
+                    await compute_sha256(dest_png)
+                    if drift_metrics is not None
+                    else str(frame_info["sha256"])
+                )
+                frame_size_bytes = (
+                    await asyncio.to_thread(_stat_size_sync, dest_png)
+                    if drift_metrics is not None
+                    else int(frame_info["file_size_bytes"])
+                )
+                await self.repo.create_asset(
+                    asset_id=start_frame_asset_id,
+                    project_id=project_id,
+                    kind="start_frame",
+                    rel_path=frame_rel_path,
+                    sha256=frame_sha256,
+                    width=_optional_positive_int(frame_info.get("width")),
+                    height=_optional_positive_int(frame_info.get("height")),
+                    duration_ms=None,
+                    fps=None,
+                    file_size_bytes=frame_size_bytes,
+                )
+            except BaseException:
+                await asyncio.to_thread(_unlink_if_exists_sync, dest_png)
+                raise
+
+            anchor_frame_asset_id = resolved_anchor_id or start_frame_asset_id
+            return start_frame_asset_id, anchor_frame_asset_id, drift_metrics
+
+        await self.hub.broadcast(
+            "film.progress",
+            {
+                "film_id": film_id,
+                "project_id": project_id,
+                "stage": "generating_start_frame",
+                "current_shot_index": idx,
+                "completed_shots_count": completed_shots_count,
+                "total_shots_count": total_shots_count,
+                "shot_title": beat_title,
+            },
+        )
+        sf_seed = (base_seed + idx * 101) % _MAX_SEED_EXCLUSIVE
+        gen = await self.execute_start_frame_generation(
+            project=project,
+            prompt=beat_prompt or beat_title,
+            negative_prompt=beat_neg,
+            aspect_ratio=aspect_ratio,
+            tier=active_tier,
+            seed=sf_seed,
+            character_ref_paths=character_ref_paths,
+            visual_style=visual_style,
+            subtle_film_grain=(visual_style == "live_action_realism"),
+        )
+        start_frame_asset_id = str(gen["asset_id"])
+        sf_rel_path = str(gen["rel_path"])
+        sf_output_path = await asyncio.to_thread(
+            assert_within_root,
+            Path(gen["output_path"]),
+            project_root,
+        )
+        sf_sidecar_path = await asyncio.to_thread(
+            assert_within_root,
+            sf_output_path.with_suffix(".json"),
+            project_root,
+        )
+        try:
+            sf_probe = await probe_media(sf_output_path)
+            sf_sha256 = await compute_sha256(sf_output_path)
+            sf_size_bytes = await asyncio.to_thread(_stat_size_sync, sf_output_path)
+            await write_sidecar_json(
+                sf_sidecar_path,
+                {
+                    "asset_id": start_frame_asset_id,
+                    "film_id": film_id,
+                    "project_id": project_id,
+                    "rel_path": sf_rel_path,
+                    "sha256": sf_sha256,
+                    "file_size_bytes": sf_size_bytes,
+                    "width": _optional_positive_int(sf_probe.get("width")),
+                    "height": _optional_positive_int(sf_probe.get("height")),
+                    "aspect_ratio": aspect_ratio,
+                    "model_used": str(gen.get("model_used") or ""),
+                    "tier_profile": active_tier,
+                    "seed": sf_seed,
+                    "workflow_hash": str(gen.get("workflow_hash") or ""),
+                    "prompt": beat_prompt or beat_title,
+                    "negative_prompt": beat_neg,
+                    "visual_style": visual_style,
+                    "subtle_film_grain": visual_style == "live_action_realism",
+                },
+            )
+            await self.repo.create_asset(
+                asset_id=start_frame_asset_id,
+                project_id=project_id,
+                kind="start_frame",
+                rel_path=sf_rel_path,
+                sha256=sf_sha256,
+                width=_optional_positive_int(sf_probe.get("width")),
+                height=_optional_positive_int(sf_probe.get("height")),
+                duration_ms=None,
+                fps=None,
+                file_size_bytes=sf_size_bytes,
+            )
+        except BaseException:
+            await asyncio.to_thread(_unlink_if_exists_sync, sf_sidecar_path)
+            await asyncio.to_thread(_unlink_if_exists_sync, sf_output_path)
+            raise
+
+        return start_frame_asset_id, start_frame_asset_id, None
+
+    async def _prepare_or_reuse_film_take(
+        self,
+        *,
+        film_id: str,
+        project_id: str,
+        shot_row: dict[str, Any],
+        preset: dict[str, Any],
+        active_tier: HardwareTierId,
+        idx: int,
+        base_seed: int,
+        drift_metrics: dict[str, float] | None,
+    ) -> dict[str, Any]:
+        shot_id = str(shot_row["id"])
+        existing_takes = await self.repo.list_takes_for_shot(shot_id)
+        for existing_take in existing_takes:
+            if str(existing_take.get("status") or "") == "queued":
+                return existing_take
+
+        shot_params_dict = _extract_shot_params(shot_row)
+        engine_backend = str(shot_params_dict.get("engine_backend") or "wan22_i2v")
+        audio_mode = _resolve_audio_mode(shot_params_dict, engine_backend)
+        take_seed = (base_seed + idx * 101 + 17) % _MAX_SEED_EXCLUSIVE
+
+        start_frame_name: str | None = None
+        raw_sf_id = shot_row.get("start_frame_asset_id")
+        if isinstance(raw_sf_id, str) and raw_sf_id.strip():
+            sf_asset = await self.repo.get_asset(raw_sf_id.strip(), project_id=project_id)
+            start_frame_name = Path(str(sf_asset["rel_path"])).name
+
+        stage1_params = {
+            **shot_params_dict,
+            "audio_mode": audio_mode,
+            "enable_audio": audio_mode == "ltx_native",
+            "auto_extend_count": 0,
+        }
+        effective_shot = {**shot_row, "params": stage1_params}
+
+        if self.compiler is not None:
+            use_ltx_lora = (
+                await self._resolve_ltx_camera_lora_enabled(shot_params_dict)
+                if engine_backend == LTX_BACKEND
+                else True
+            )
+            compiled = self.compiler.compile_i2v(
+                shot=effective_shot,
+                preset=preset,
+                tier=active_tier,
+                seed=take_seed,
+                start_frame_name=start_frame_name,
+                use_ltx_camera_lora=use_ltx_lora,
+            )
+            workflow_hash = compiled.workflow_hash
+            initial_resolved = dict(compiled.resolved_params)
+        else:
+            _, workflow_hash, initial_resolved = compile_basic_graph(
+                shot=effective_shot,
+                preset=preset,
+                tier=active_tier,
+                seed=take_seed,
+                start_frame_name=start_frame_name,
+            )
+
+        initial_resolved["engine_backend"] = engine_backend
+        initial_resolved["audio_mode"] = audio_mode
+        initial_resolved["audio_prompt"] = str(shot_params_dict.get("audio_prompt") or "")
+        initial_resolved["audio_negative_prompt"] = str(
+            shot_params_dict.get("audio_negative_prompt") or DEFAULT_AUDIO_NEGATIVE_PROMPT
+        )
+        initial_resolved["audio_steps"] = max(
+            8,
+            min(50, _as_int(shot_params_dict.get("audio_steps"), DEFAULT_AUDIO_STEPS)),
+        )
+        initial_resolved["audio_cfg"] = max(
+            1.0,
+            min(10.0, _as_float(shot_params_dict.get("audio_cfg"), DEFAULT_AUDIO_CFG)),
+        )
+        initial_resolved["enable_audio"] = audio_mode != "off"
+        initial_resolved["output_resolution"] = shot_params_dict.get("output_resolution")
+        initial_resolved["upscale_engine"] = str(
+            shot_params_dict.get("upscale_engine") or "seedvr2_3b"
+        )
+        initial_resolved["visual_style"] = str(
+            shot_params_dict.get("visual_style") or "live_action_realism"
+        )
+        initial_resolved["subtle_film_grain"] = bool(
+            shot_params_dict.get("subtle_film_grain", False)
+        )
+        initial_resolved["auto_extend_count"] = 0
+        initial_resolved["chain_remaining"] = 0
+        if drift_metrics is not None:
+            initial_resolved["drift_correction"] = dict(drift_metrics)
+
+        take_id = f"take_{uuid.uuid4().hex[:12]}"
+        take_row = await self.repo.create_take(
+            take_id=take_id,
+            shot_id=shot_id,
+            tier_profile=active_tier,
+            engine_id=self.adapter.engine_id,
+            seed=take_seed,
+            workflow_hash=workflow_hash,
+            resolved_params_json=json.dumps(initial_resolved),
+            status="queued",
+            chain_group_id=film_id,
+            chain_index=idx,
+        )
+        await self.hub.broadcast(
+            "job.state_changed",
+            {"take_id": take_id, "status": "queued"},
+        )
+        return take_row
+
+    async def _process_film_job(self, film_job: dict[str, Any]) -> None:
+        film_id = str(film_job["id"])
+        try:
+            latest_job = await self.repo.get_film_job(film_id)
+        except ResourceNotFoundError:
+            return
+
+        initial_status = str(latest_job.get("status") or "")
+        if initial_status not in {"queued", "running", "exporting"} or self._stop_event.is_set():
+            return
+
+        project_id = str(latest_job["project_id"])
+        plan = _parse_json_dict_list(latest_job.get("plan_json"))
+        shot_ids = _parse_json_str_list(latest_job.get("shot_ids_json"))
+        raw_char_ref_ids = _parse_json_str_list(latest_job.get("character_ref_asset_ids_json"))
+        visual_style = _coerce_visual_style(
+            str(latest_job.get("visual_style") or "live_action_realism")
+        )
+        aspect_ratio = str(latest_job.get("aspect_ratio") or "16:9")
+        raw_output_res = latest_job.get("output_resolution")
+        output_resolution: str | None = (
+            raw_output_res.strip().lower()
+            if isinstance(raw_output_res, str) and raw_output_res.strip()
+            else None
+        )
+        upscale_engine = (
+            str(latest_job.get("upscale_engine") or "seedvr2_3b").strip().lower() or "seedvr2_3b"
+        )
+        engine_backend = str(latest_job.get("engine_backend") or "wan22_i2v").strip() or "wan22_i2v"
+        raw_audio_mode = str(latest_job.get("audio_mode") or "off").strip().lower()
+        audio_mode = raw_audio_mode if raw_audio_mode in VALID_AUDIO_MODES else "off"
+        raw_crossfade_ms = _as_int(latest_job.get("audio_crossfade_ms"), 150)
+        audio_crossfade_ms = raw_crossfade_ms if raw_crossfade_ms in VALID_AUDIO_CROSSFADE_MS else 0
+
+        total_shots_count = len(plan)
+        current_shot_index = _as_int(latest_job.get("current_shot_index"), 0)
+        completed_shots_count = 0
+
+        try:
+            if not plan:
+                await self._fail_film_job(
+                    film_id=film_id,
+                    project_id=project_id,
+                    error_message="Film job has an empty shot plan.",
+                    current_shot_index=0,
+                    completed_shots_count=0,
+                    total_shots_count=0,
+                )
+                return
+
+            project = await self.repo.get_project(project_id)
+            project_root = await asyncio.to_thread(_resolve_path_sync, str(project["root_dir"]))
+            await ensure_project_dirs(project_root)
+
+            active_tier = await self._resolve_active_tier()
+            valid_char_ref_ids, character_ref_paths = await self._resolve_film_character_refs(
+                project_id=project_id,
+                project_root=project_root,
+                raw_ref_ids=raw_char_ref_ids,
+            )
+
+            if await self._check_film_should_halt(film_id):
+                return
+
+            await self.repo.update_film_job(
+                film_id,
+                {
+                    "status": "running",
+                    "total_shots_count": total_shots_count,
+                    "error_message": None,
+                },
+            )
+            await self.hub.broadcast(
+                "film.state_changed",
+                {
+                    "film_id": film_id,
+                    "project_id": project_id,
+                    "status": "running",
+                    "current_shot_index": current_shot_index,
+                    "completed_shots_count": _as_int(latest_job.get("completed_shots_count"), 0),
+                    "total_shots_count": total_shots_count,
+                },
+            )
+
+            film_short = _sanitize_film_slug_suffix(film_id)
+            base_seed = int(hashlib.sha256(film_id.encode("utf-8")).hexdigest()[:8], 16) % (
+                _MAX_SEED_EXCLUSIVE - 100_000
+            )
+            default_fps = max(8, min(60, _as_int(project.get("default_fps"), 16)))
+
+            completed_clip_paths: list[tuple[str, Path, float]] = []
+            prev_take_video_path: Path | None = None
+            prev_anchor_asset_id: str | None = None
+            prev_shot_id: str | None = None
+            prev_take_id: str | None = None
+
+            for idx, beat in enumerate(plan):
+                current_shot_index = idx
+                if await self._check_film_should_halt(film_id):
+                    return
+
+                beat_title = (
+                    str(beat.get("title") or f"Shot {idx + 1}").strip()[:_MAX_SHOT_TITLE_LENGTH]
+                    or f"Shot {idx + 1}"
+                )
+                beat_prompt = str(beat.get("prompt") or latest_job.get("prompt") or "").strip()
+                beat_neg = str(beat.get("negative_prompt") or "").strip()
+                beat_audio_prompt = str(beat.get("audio_prompt") or "").strip()
+                raw_duration = _as_int(beat.get("duration_sec"), 5)
+                duration_sec = 3 if raw_duration <= 3 else 5
+                beat_preset_id, preset = self._resolve_film_beat_preset(
+                    str(beat.get("preset_id") or "dolly_push_in")
+                )
+
+                existing_shot: dict[str, Any] | None = None
+                if idx < len(shot_ids) and shot_ids[idx].strip():
+                    try:
+                        existing_shot = await self.repo.get_shot(
+                            shot_ids[idx].strip(),
+                            project_id=project_id,
+                        )
+                    except ResourceNotFoundError:
+                        existing_shot = None
+
+                # Crash-resume and zero-duplication check for already completed beats.
+                if existing_shot is not None:
+                    existing_shot_id = str(existing_shot["id"])
+                    completed_pair = await self._find_completed_take_for_shot(
+                        shot=existing_shot,
+                        project_id=project_id,
+                        project_root=project_root,
+                    )
+                    if completed_pair is not None:
+                        completed_take, completed_mp4_path = completed_pair
+                        completed_take_id = str(completed_take["id"])
+                        if existing_shot.get("hero_take_id") != completed_take_id:
+                            await self.repo.update_shot(
+                                existing_shot_id,
+                                {"hero_take_id": completed_take_id},
+                            )
+                        prev_take_video_path = completed_mp4_path
+                        raw_existing_anchor = existing_shot.get(
+                            "anchor_frame_asset_id"
+                        ) or existing_shot.get("start_frame_asset_id")
+                        prev_anchor_asset_id = (
+                            str(raw_existing_anchor).strip()
+                            if isinstance(raw_existing_anchor, str) and raw_existing_anchor.strip()
+                            else None
+                        )
+                        prev_shot_id = existing_shot_id
+                        prev_take_id = completed_take_id
+                        completed_clip_paths.append(
+                            (existing_shot_id, completed_mp4_path, float(duration_sec))
+                        )
+                        completed_shots_count += 1
+                        if not await self._check_film_should_halt(film_id):
+                            await self.repo.update_film_job(
+                                film_id,
+                                {
+                                    "current_shot_index": idx + 1,
+                                    "completed_shots_count": completed_shots_count,
+                                },
+                            )
+                        continue
+
+                # Reuse an existing valid start frame on crash resume when present.
+                start_frame_asset_id: str | None = None
+                anchor_frame_asset_id: str | None = None
+                drift_metrics: dict[str, float] | None = None
+
+                if existing_shot is not None:
+                    raw_existing_sf = existing_shot.get("start_frame_asset_id")
+                    if isinstance(raw_existing_sf, str) and raw_existing_sf.strip():
+                        try:
+                            existing_sf_asset: dict[str, Any] | None = await self.repo.get_asset(
+                                raw_existing_sf.strip(),
+                                project_id=project_id,
+                            )
+                        except ResourceNotFoundError:
+                            existing_sf_asset = None
+                        if existing_sf_asset is not None:
+                            _, sf_exists = await asyncio.to_thread(
+                                _resolve_contained_existing_file_sync,
+                                project_root,
+                                str(existing_sf_asset["rel_path"]),
+                            )
+                            if sf_exists:
+                                start_frame_asset_id = raw_existing_sf.strip()
+                                raw_anchor = (
+                                    existing_shot.get("anchor_frame_asset_id")
+                                    or start_frame_asset_id
+                                )
+                                anchor_frame_asset_id = (
+                                    str(raw_anchor).strip()
+                                    if isinstance(raw_anchor, str) and raw_anchor.strip()
+                                    else start_frame_asset_id
+                                )
+
+                chain_from_previous = bool(beat.get("chain_from_previous", False))
+                prev_video_exists = prev_take_video_path is not None and await asyncio.to_thread(
+                    _is_file_sync,
+                    prev_take_video_path,
+                )
+                can_chain = chain_from_previous and prev_video_exists
+
+                if start_frame_asset_id is None:
+                    (
+                        start_frame_asset_id,
+                        anchor_frame_asset_id,
+                        drift_metrics,
+                    ) = await self._prepare_film_beat_start_frame(
+                        film_id=film_id,
+                        film_short=film_short,
+                        project=project,
+                        project_id=project_id,
+                        project_root=project_root,
+                        idx=idx,
+                        beat_title=beat_title,
+                        beat_prompt=beat_prompt,
+                        beat_neg=beat_neg,
+                        aspect_ratio=aspect_ratio,
+                        active_tier=active_tier,
+                        visual_style=visual_style,
+                        character_ref_paths=character_ref_paths,
+                        base_seed=base_seed,
+                        can_chain=can_chain,
+                        prev_take_video_path=prev_take_video_path,
+                        prev_anchor_asset_id=prev_anchor_asset_id,
+                        completed_shots_count=completed_shots_count,
+                        total_shots_count=total_shots_count,
+                    )
+
+                if existing_shot is None:
+                    shot_params = ShotParams.model_validate(
+                        {
+                            "duration_sec": duration_sec,
+                            "aspect_ratio": aspect_ratio,
+                            "fps": default_fps,
+                            "visual_style": visual_style,
+                            "subtle_film_grain": visual_style == "live_action_realism",
+                            "engine_backend": engine_backend,
+                            "audio_mode": audio_mode,
+                            "enable_audio": audio_mode != "off",
+                            "audio_prompt": beat_audio_prompt,
+                            "output_resolution": output_resolution,
+                            "upscale_engine": upscale_engine,
+                            "character_ref_asset_ids": valid_char_ref_ids,
+                            "auto_extend_count": 0,
+                        }
+                    )
+                    new_shot_id = f"shot_{uuid.uuid4().hex[:12]}"
+                    shot_row = await self.repo.create_shot(
+                        shot_id=new_shot_id,
+                        project_id=project_id,
+                        title=beat_title,
+                        start_frame_asset_id=start_frame_asset_id,
+                        anchor_frame_asset_id=anchor_frame_asset_id,
+                        parent_shot_id=prev_shot_id if can_chain else None,
+                        parent_take_id=prev_take_id if can_chain else None,
+                        prompt=beat_prompt,
+                        negative_prompt=beat_neg,
+                        preset_id=beat_preset_id,
+                        params_json=shot_params.model_dump_json(),
+                    )
+                    await self.hub.broadcast(
+                        "shot.created",
+                        {
+                            "project_id": project_id,
+                            "shot_id": new_shot_id,
+                            "parent_shot_id": prev_shot_id if can_chain else None,
+                            "parent_take_id": prev_take_id if can_chain else None,
+                            "sort_order": int(shot_row["sort_order"]),
+                        },
+                    )
+                else:
+                    shot_row = existing_shot
+                    shot_updates: dict[str, Any] = {}
+                    if shot_row.get("start_frame_asset_id") != start_frame_asset_id:
+                        shot_updates["start_frame_asset_id"] = start_frame_asset_id
+                    if shot_row.get("anchor_frame_asset_id") != anchor_frame_asset_id:
+                        shot_updates["anchor_frame_asset_id"] = anchor_frame_asset_id
+                    if shot_updates:
+                        shot_row = await self.repo.update_shot(str(shot_row["id"]), shot_updates)
+
+                shot_id = str(shot_row["id"])
+                while len(shot_ids) <= idx:
+                    shot_ids.append("")
+                shot_ids[idx] = shot_id
+
+                if await self._check_film_should_halt(film_id):
+                    return
+
+                await self.repo.update_film_job(
+                    film_id,
+                    {
+                        "shot_ids_json": json.dumps(shot_ids),
+                        "current_shot_index": idx,
+                    },
+                )
+
+                take_row = await self._prepare_or_reuse_film_take(
+                    film_id=film_id,
+                    project_id=project_id,
+                    shot_row=shot_row,
+                    preset=preset,
+                    active_tier=active_tier,
+                    idx=idx,
+                    base_seed=base_seed,
+                    drift_metrics=drift_metrics,
+                )
+
+                if await self._check_film_should_halt(film_id):
+                    return
+
+                take_id = str(take_row["id"])
+                async with self._state_lock:
+                    if self._stop_event.is_set():
+                        return
+                    take_row = await self.repo.update_take(
+                        take_id,
+                        {
+                            "status": "preparing",
+                            "started_at": _utc_now_iso(),
+                        },
+                    )
+                    self._active_take_id = take_id
+
+                await self.hub.broadcast(
+                    "film.progress",
+                    {
+                        "film_id": film_id,
+                        "project_id": project_id,
+                        "stage": "rendering_shot",
+                        "current_shot_index": idx,
+                        "completed_shots_count": completed_shots_count,
+                        "total_shots_count": total_shots_count,
+                        "shot_id": shot_id,
+                        "take_id": take_id,
+                    },
+                )
+
+                try:
+                    await self._process_take(take_row)
+                finally:
+                    async with self._state_lock:
+                        if self._active_take_id == take_id:
+                            self._active_take_id = None
+                        self._cancelled_take_ids.discard(take_id)
+                        self._cancel_notified.discard(take_id)
+
+                if await self._check_film_should_halt(film_id):
+                    return
+
+                finished_take = await self.repo.get_take(take_id)
+                finished_asset_id = finished_take.get("asset_id")
+                if (
+                    str(finished_take.get("status") or "") != "completed"
+                    or not isinstance(finished_asset_id, str)
+                    or not finished_asset_id.strip()
+                ):
+                    err_msg = (
+                        str(finished_take.get("error_message") or "").strip()
+                        or f"Shot {idx + 1} failed during film generation."
+                    )
+                    await self._fail_film_job(
+                        film_id=film_id,
+                        project_id=project_id,
+                        error_message=err_msg,
+                        current_shot_index=idx,
+                        completed_shots_count=completed_shots_count,
+                        total_shots_count=total_shots_count,
+                    )
+                    return
+
+                await self.repo.update_shot(shot_id, {"hero_take_id": take_id})
+                rendered_asset = await self.repo.get_asset(
+                    finished_asset_id.strip(),
+                    project_id=project_id,
+                )
+                rendered_mp4_path, mp4_exists = await asyncio.to_thread(
+                    _resolve_contained_existing_file_sync,
+                    project_root,
+                    str(rendered_asset["rel_path"]),
+                )
+                if not mp4_exists:
+                    await self._fail_film_job(
+                        film_id=film_id,
+                        project_id=project_id,
+                        error_message=f"Rendered video for shot {idx + 1} was not found on disk.",
+                        current_shot_index=idx,
+                        completed_shots_count=completed_shots_count,
+                        total_shots_count=total_shots_count,
+                    )
+                    return
+
+                prev_take_video_path = rendered_mp4_path
+                prev_anchor_asset_id = anchor_frame_asset_id
+                prev_shot_id = shot_id
+                prev_take_id = take_id
+                completed_clip_paths.append((shot_id, rendered_mp4_path, float(duration_sec)))
+                completed_shots_count += 1
+                current_shot_index = idx + 1
+
+                await self.repo.update_film_job(
+                    film_id,
+                    {
+                        "shot_ids_json": json.dumps(shot_ids),
+                        "current_shot_index": current_shot_index,
+                        "completed_shots_count": completed_shots_count,
+                    },
+                )
+                await self.hub.broadcast(
+                    "film.progress",
+                    {
+                        "film_id": film_id,
+                        "project_id": project_id,
+                        "stage": "shot_completed",
+                        "current_shot_index": current_shot_index,
+                        "completed_shots_count": completed_shots_count,
+                        "total_shots_count": total_shots_count,
+                        "shot_id": shot_id,
+                        "take_id": take_id,
+                    },
+                )
+
+            if await self._check_film_should_halt(film_id):
+                return
+
+            if not completed_clip_paths:
+                await self._fail_film_job(
+                    film_id=film_id,
+                    project_id=project_id,
+                    error_message="No completed shot clips were available for final film export.",
+                    current_shot_index=current_shot_index,
+                    completed_shots_count=completed_shots_count,
+                    total_shots_count=total_shots_count,
+                )
+                return
+
+            await self.repo.update_film_job(
+                film_id,
+                {
+                    "status": "exporting",
+                    "current_shot_index": total_shots_count,
+                    "completed_shots_count": completed_shots_count,
+                },
+            )
+            await self.hub.broadcast(
+                "film.state_changed",
+                {
+                    "film_id": film_id,
+                    "project_id": project_id,
+                    "status": "exporting",
+                    "current_shot_index": total_shots_count,
+                    "completed_shots_count": completed_shots_count,
+                    "total_shots_count": total_shots_count,
+                },
+            )
+            await self.hub.broadcast(
+                "film.progress",
+                {
+                    "film_id": film_id,
+                    "project_id": project_id,
+                    "stage": "exporting_final_film",
+                    "current_shot_index": total_shots_count,
+                    "completed_shots_count": completed_shots_count,
+                    "total_shots_count": total_shots_count,
+                },
+            )
+
+            export_width, export_height = _resolve_film_export_dimensions(
+                output_resolution,
+                aspect_ratio,
+                active_tier,
+            )
+            export_rel_path = f"exports/film_{film_short}.mp4"
+            export_mp4_path = await asyncio.to_thread(
+                assert_within_root,
+                project_root / export_rel_path,
+                project_root,
+            )
+            export_sidecar_path = await asyncio.to_thread(
+                assert_within_root,
+                export_mp4_path.with_suffix(".json"),
+                project_root,
+            )
+            clip_specs = [
+                TimelineClipSpec(source_path=clip_path) for _, clip_path, _ in completed_clip_paths
+            ]
+
+            reel_info = await export_rough_cut_reel(
+                clip_specs,
+                export_mp4_path,
+                target_width=export_width,
+                target_height=export_height,
+                target_fps=24,
+                include_audio_track=True,
+                preserve_clip_audio=True,
+                audio_crossfade_ms=audio_crossfade_ms,
+                normalize_loudness=True,
+            )
+
+            if await self._check_film_should_halt(film_id):
+                return
+
+            export_asset_id = f"asset_{uuid.uuid4().hex[:12]}"
+            export_sha256 = await compute_sha256(export_mp4_path)
+            export_probe = await probe_media(export_mp4_path)
+            export_size_bytes = await asyncio.to_thread(_stat_size_sync, export_mp4_path)
+
+            out_width = (
+                _optional_positive_int(export_probe.get("width"))
+                or _optional_positive_int(reel_info.get("width"))
+                or export_width
+            )
+            out_height = (
+                _optional_positive_int(export_probe.get("height"))
+                or _optional_positive_int(reel_info.get("height"))
+                or export_height
+            )
+            out_duration_ms = _optional_positive_int(
+                export_probe.get("duration_ms")
+            ) or _optional_positive_int(reel_info.get("duration_ms"))
+            out_fps = (
+                _optional_positive_float(export_probe.get("fps"))
+                or _optional_positive_float(reel_info.get("fps"))
+                or 24.0
+            )
+
+            try:
+                await write_sidecar_json(
+                    export_sidecar_path,
+                    {
+                        "asset_id": export_asset_id,
+                        "film_id": film_id,
+                        "project_id": project_id,
+                        "title": str(latest_job.get("title") or "Untitled Film"),
+                        "rel_path": export_rel_path,
+                        "sha256": export_sha256,
+                        "file_size_bytes": export_size_bytes,
+                        "width": out_width,
+                        "height": out_height,
+                        "duration_ms": out_duration_ms,
+                        "fps": out_fps,
+                        "clip_count": len(clip_specs),
+                        "shot_ids": [sid for sid, _, _ in completed_clip_paths],
+                        "audio_crossfade_ms": int(
+                            reel_info.get("audio_crossfade_ms", audio_crossfade_ms)
+                        ),
+                        "audio_mean_volume_db": reel_info.get("audio_mean_volume_db"),
+                        "av_sync_delta_ms": reel_info.get("av_sync_delta_ms"),
+                        "loudness_normalized": bool(reel_info.get("loudness_normalized", False)),
+                    },
+                )
+                await self.repo.create_asset(
+                    asset_id=export_asset_id,
+                    project_id=project_id,
+                    kind="timeline_export",
+                    rel_path=export_rel_path,
+                    sha256=export_sha256,
+                    width=out_width,
+                    height=out_height,
+                    duration_ms=out_duration_ms,
+                    fps=out_fps,
+                    file_size_bytes=export_size_bytes,
+                )
+            except BaseException:
+                await asyncio.to_thread(_unlink_if_exists_sync, export_sidecar_path)
+                await asyncio.to_thread(_unlink_if_exists_sync, export_mp4_path)
+                raise
+
+            if await self._check_film_should_halt(film_id):
+                return
+
+            completed_at = _utc_now_iso()
+            final_export_url = f"/media/{project_id}/{export_asset_id}"
+            await self.repo.update_film_job(
+                film_id,
+                {
+                    "status": "completed",
+                    "shot_ids_json": json.dumps(shot_ids),
+                    "final_export_asset_id": export_asset_id,
+                    "completed_shots_count": total_shots_count,
+                    "current_shot_index": total_shots_count,
+                    "completed_at": completed_at,
+                    "error_message": None,
+                },
+            )
+            completed_payload: dict[str, Any] = {
+                "film_id": film_id,
+                "project_id": project_id,
+                "status": "completed",
+                "current_shot_index": total_shots_count,
+                "completed_shots_count": total_shots_count,
+                "total_shots_count": total_shots_count,
+                "final_export_asset_id": export_asset_id,
+                "final_export_url": final_export_url,
+            }
+            await self.hub.broadcast("film.state_changed", completed_payload)
+            await self.hub.broadcast("film.completed", completed_payload)
+        except asyncio.CancelledError:
+            raise
+        except RigSlateError as exc:
+            logger.warning(
+                "Film job failed with domain error",
+                extra={"film_id": film_id, "error_code": exc.error_code},
+            )
+            await self._fail_film_job(
+                film_id=film_id,
+                project_id=project_id,
+                error_message=exc.message,
+                current_shot_index=current_shot_index,
+                completed_shots_count=completed_shots_count,
+                total_shots_count=total_shots_count,
+            )
+        except Exception as exc:
+            logger.exception(
+                "Film job failed unexpectedly",
+                extra={"film_id": film_id},
+            )
+            await self._fail_film_job(
+                film_id=film_id,
+                project_id=project_id,
+                error_message=str(exc) or "Film generation failed unexpectedly.",
+                current_shot_index=current_shot_index,
+                completed_shots_count=completed_shots_count,
+                total_shots_count=total_shots_count,
+            )
