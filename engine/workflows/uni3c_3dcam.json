@@ -1,0 +1,174 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "Load Wan Diffusion Model"
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "type": "wan",
+      "device": "cpu"
+    },
+    "_meta": {
+      "title": "Load UMT5-XXL Text Encoder"
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "wan_2.1_vae.safetensors"
+    },
+    "_meta": {
+      "title": "Load Wan 3D VAE"
+    }
+  },
+  "4": {
+    "class_type": "CLIPVisionLoader",
+    "inputs": {
+      "clip_name": "clip_vision_h.safetensors"
+    },
+    "_meta": {
+      "title": "Load CLIP Vision H"
+    }
+  },
+  "5": {
+    "class_type": "Uni3CModelLoader",
+    "inputs": {
+      "controlnet_name": "Wan21_Uni3C_controlnet_fp16.safetensors"
+    },
+    "_meta": {
+      "title": "Load Uni3C 3D Camera ControlNet"
+    }
+  },
+  "6": {
+    "class_type": "Uni3CCameraTrajectory",
+    "inputs": {
+      "trajectory_json": "[]",
+      "fov_deg": 37.8,
+      "frame_count": 81,
+      "width": 1280,
+      "height": 720
+    },
+    "_meta": {
+      "title": "Uni3C 6-DoF Camera Extrinsic Trajectory"
+    }
+  },
+  "7": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "start_frame.png",
+      "upload": "image"
+    },
+    "_meta": {
+      "title": "Load Start Frame Image"
+    }
+  },
+  "8": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["2", 0],
+      "text": "smooth cinema dolly push-in toward the subject, 35mm cinema lens"
+    },
+    "_meta": {
+      "title": "Positive Prompt Conditioning"
+    }
+  },
+  "9": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["2", 0],
+      "text": "blurry, distorted, jittery camera, temporal flickering, overexposed, low quality, artifacts"
+    },
+    "_meta": {
+      "title": "Negative Prompt Conditioning"
+    }
+  },
+  "10": {
+    "class_type": "WanImageToVideo",
+    "inputs": {
+      "positive": ["8", 0],
+      "negative": ["9", 0],
+      "vae": ["3", 0],
+      "start_image": ["7", 0],
+      "width": 1280,
+      "height": 720,
+      "length": 81,
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "Wan Image-to-Video Conditioning (Untiled Encode)"
+    }
+  },
+  "11": {
+    "class_type": "Uni3CApplyControl",
+    "inputs": {
+      "model": ["1", 0],
+      "uni3c_controlnet": ["5", 0],
+      "camera_trajectory": ["6", 0],
+      "start_image": ["7", 0],
+      "strength": 0.85,
+      "start_percent": 0.0,
+      "end_percent": 1.0
+    },
+    "_meta": {
+      "title": "Apply Uni3C 3D Camera Control"
+    }
+  },
+  "12": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": ["11", 0],
+      "positive": ["10", 0],
+      "negative": ["10", 1],
+      "latent_image": ["10", 2],
+      "seed": 42,
+      "steps": 20,
+      "cfg": 5.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "KSampler Uni3C Diffusion Denoise"
+    }
+  },
+  "13": {
+    "class_type": "VAEDecodeTiled",
+    "inputs": {
+      "samples": ["12", 0],
+      "vae": ["3", 0],
+      "tile_size": 256,
+      "overlap": 64,
+      "temporal_size": 16,
+      "temporal_overlap": 4
+    },
+    "_meta": {
+      "title": "VAE Decode (Tiled)"
+    }
+  },
+  "14": {
+    "class_type": "VHS_VideoCombine",
+    "inputs": {
+      "images": ["13", 0],
+      "frame_rate": 16,
+      "loop_count": 0,
+      "filename_prefix": "rigslate_uni3c_take",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 19,
+      "save_metadata": true,
+      "pingpong": false,
+      "save_output": true
+    },
+    "_meta": {
+      "title": "Combine Video Frames (MP4)"
+    }
+  }
+}

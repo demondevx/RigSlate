@@ -1,0 +1,397 @@
+{
+  "schema_version": "1.0",
+  "comfyui": {
+    "repo_url": "https://github.com/comfyanonymous/ComfyUI.git",
+    "commit": "b1236404b5548be324833da7504bf4152eface82",
+    "version_channel": "pinned-main",
+    "min_python": "3.11",
+    "license": "GPL-3.0",
+    "default_bind_host": "127.0.0.1",
+    "default_port": 8188,
+    "install_dir": "~/.rigslate/engine/ComfyUI",
+    "isolation_policy": "External runtime process installed via setup scripts and invoked strictly over local HTTP and WebSocket APIs without vendoring GPL source code.",
+    "core_nodes": [
+      "LoadImage",
+      "CheckpointLoaderSimple",
+      "CLIPTextEncode",
+      "CLIPLoader",
+      "DualCLIPLoader",
+      "UNETLoader",
+      "VAELoader",
+      "VAEDecode",
+      "VAEDecodeTiled",
+      "CLIPVisionLoader",
+      "CLIPVisionEncode",
+      "LoraLoaderModelOnly",
+      "WanImageToVideo",
+      "LTXVImgToVideo",
+      "LTXVConditioning",
+      "EmptyLTXVLatentVideo",
+      "LTXVImgToVideoInplace",
+      "LTXVPreprocess",
+      "LTXVAudioVAELoader",
+      "LTXAVTextEncoderLoader",
+      "LTXVEmptyLatentAudio",
+      "LTXVConcatAVLatent",
+      "LTXVSeparateAVLatent",
+      "LTXVAudioVAEDecode",
+      "LTXVLatentUpsampler",
+      "LatentUpscaleModelLoader",
+      "ModelSamplingLTXV",
+      "LTXVScheduler",
+      "ManualSigmas",
+      "RandomNoise",
+      "KSamplerSelect",
+      "CFGGuider",
+      "SamplerCustomAdvanced",
+      "KSampler",
+      "KSamplerAdvanced",
+      "ModelSamplingSD3",
+      "EmptyLatentImage",
+      "EmptySD3LatentImage",
+      "SaveImage",
+      "SaveAudio",
+      "ImageScale",
+      "UpscaleModelLoader",
+      "ImageUpscaleWithModel"
+    ]
+  },
+  "custom_nodes": [
+    {
+      "id": "comfyui_gguf",
+      "name": "ComfyUI-GGUF",
+      "repo_url": "https://github.com/city96/ComfyUI-GGUF.git",
+      "commit": "6ea2651e7df66d7585f6ffee804b20e92fb38b8a",
+      "license": "Apache-2.0",
+      "install_subdir": "custom_nodes/ComfyUI-GGUF",
+      "requirements_file": "requirements.txt",
+      "required_for_tiers": ["tier_low_8g", "tier_mid_12g"],
+      "provides_nodes": [
+        "UnetLoaderGGUF",
+        "UnetLoaderGGUFAdvanced",
+        "CLIPLoaderGGUF",
+        "DualCLIPLoaderGGUF"
+      ]
+    },
+    {
+      "id": "comfyui_kjnodes",
+      "name": "ComfyUI-KJNodes",
+      "repo_url": "https://github.com/kijai/ComfyUI-KJNodes.git",
+      "commit": "01cec8f4519e35fdbd4f3e40c8e72bcf3fe692db",
+      "license": "GPL-3.0",
+      "install_subdir": "custom_nodes/ComfyUI-KJNodes",
+      "requirements_file": "requirements.txt",
+      "required_for_tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"],
+      "provides_nodes": [
+        "ImageResizeKJv2",
+        "GetImageSizeAndCount",
+        "PathchSageAttentionKJ",
+        "WanVideoTeaCacheKJ"
+      ]
+    },
+    {
+      "id": "comfyui_wan_video_wrapper",
+      "name": "ComfyUI-WanVideoWrapper",
+      "repo_url": "https://github.com/kijai/ComfyUI-WanVideoWrapper.git",
+      "commit": "a7439db30bed0c5b5fa437d77ae8a7bb220dfd00",
+      "license": "Apache-2.0",
+      "install_subdir": "custom_nodes/ComfyUI-WanVideoWrapper",
+      "requirements_file": "requirements.txt",
+      "required_for_tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"],
+      "provides_nodes": [
+        "WanVideoModelLoader",
+        "WanVideoVAELoader",
+        "LoadWanVideoT5TextEncoder",
+        "WanVideoTextEncode",
+        "WanVideoClipVisionEncode",
+        "WanVideoImageToVideoEncode",
+        "WanVideoLoraSelect",
+        "WanVideoBlockSwap",
+        "WanVideoTeaCache",
+        "WanVideoSampler",
+        "WanVideoDecode",
+        "WanVideoUni3C_ControlnetLoader",
+        "WanVideoUni3C_embeds",
+        "WanVideoReCamMasterCameraEmbed",
+        "WanVideoReCamMasterDefaultCamera"
+      ]
+    },
+    {
+      "id": "comfyui_video_helper_suite",
+      "name": "ComfyUI-VideoHelperSuite",
+      "repo_url": "https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git",
+      "commit": "079c7abc852394afeec2f516696b13372e23fb35",
+      "license": "GPL-3.0",
+      "install_subdir": "custom_nodes/ComfyUI-VideoHelperSuite",
+      "requirements_file": "requirements.txt",
+      "required_for_tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"],
+      "provides_nodes": [
+        "VHS_LoadVideo",
+        "VHS_LoadVideoPath",
+        "VHS_VideoCombine",
+        "VHS_VideoInfo"
+      ]
+    },
+    {
+      "id": "comfyui_mmaudio",
+      "name": "ComfyUI-MMAudio",
+      "repo_url": "https://github.com/kijai/ComfyUI-MMAudio.git",
+      "commit": "8eaeb72edc3aaf2059b57f2d96a1f6f689f19ae2",
+      "license": "MIT",
+      "install_subdir": "custom_nodes/ComfyUI-MMAudio",
+      "requirements_file": "requirements.txt",
+      "required_for_tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"],
+      "provides_nodes": [
+        "MMAudioModelLoader",
+        "MMAudioFeatureUtilsLoader",
+        "MMAudioSampler",
+        "MMAudioVoCoderLoader"
+      ]
+    }
+  ],
+  "workflows": {
+    "wan22_i2v_fp8.json": {
+      "engine_backend": "wan22_i2v",
+      "description": "Wan 2.2 14B FP8 dual-expert MoE image-to-video pipeline (1280x720) with high/low noise expert switching, ModelSamplingSD3 shift, camera LoRA, and LightX2V step distillation.",
+      "required_custom_nodes": [
+        "ComfyUI-VideoHelperSuite"
+      ],
+      "required_nodes": [
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "CLIPVisionLoader",
+        "LoraLoaderModelOnly",
+        "ModelSamplingSD3",
+        "LoadImage",
+        "CLIPTextEncode",
+        "WanImageToVideo",
+        "KSamplerAdvanced",
+        "VAEDecode",
+        "VHS_VideoCombine"
+      ],
+      "optional_nodes": [
+        "VAEDecodeTiled",
+        "UpscaleModelLoader",
+        "ImageUpscaleWithModel"
+      ]
+    },
+    "wan21_i2v_fp8.json": {
+      "engine_backend": "wan21_i2v",
+      "description": "Wan 2.1 14B 720p FP8 image-to-video pipeline with CLIP Vision H conditioning, camera LoRA, and optional LightX2V step distillation.",
+      "required_custom_nodes": [
+        "ComfyUI-VideoHelperSuite"
+      ],
+      "required_nodes": [
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "CLIPVisionLoader",
+        "LoraLoaderModelOnly",
+        "ModelSamplingSD3",
+        "LoadImage",
+        "CLIPVisionEncode",
+        "CLIPTextEncode",
+        "WanImageToVideo",
+        "KSampler",
+        "VAEDecode",
+        "VHS_VideoCombine"
+      ],
+      "optional_nodes": [
+        "VAEDecodeTiled",
+        "UpscaleModelLoader",
+        "ImageUpscaleWithModel"
+      ]
+    },
+    "wan22_i2v_gguf.json": {
+      "engine_backend": "wan22_i2v",
+      "description": "Wan 2.2 14B GGUF Q5_K_M dual-expert MoE image-to-video pipeline (832x480) with high/low noise expert switching, ModelSamplingSD3 shift, camera LoRA, and tiled VAE decode for 8 to 12 GB GPUs.",
+      "required_custom_nodes": [
+        "ComfyUI-GGUF",
+        "ComfyUI-VideoHelperSuite"
+      ],
+      "required_nodes": [
+        "UnetLoaderGGUF",
+        "CLIPLoader",
+        "VAELoader",
+        "CLIPVisionLoader",
+        "LoraLoaderModelOnly",
+        "ModelSamplingSD3",
+        "LoadImage",
+        "CLIPTextEncode",
+        "WanImageToVideo",
+        "KSamplerAdvanced",
+        "VAEDecodeTiled",
+        "VHS_VideoCombine"
+      ],
+      "optional_nodes": [
+        "CLIPLoaderGGUF",
+        "WanVideoTeaCacheKJ",
+        "UpscaleModelLoader",
+        "ImageUpscaleWithModel"
+      ]
+    },
+    "ltx_i2v_fast.json": {
+      "engine_backend": "ltx_i2v",
+      "description": "LTX-2.3 22B distilled 2-stage HD (1280x704) image-to-video pipeline with spatial latent upscaling and native joint audio-video synthesis.",
+      "required_custom_nodes": [
+        "ComfyUI-VideoHelperSuite"
+      ],
+      "required_nodes": [
+        "CheckpointLoaderSimple",
+        "LTXAVTextEncoderLoader",
+        "LTXVAudioVAELoader",
+        "LoadImage",
+        "LTXVPreprocess",
+        "CLIPTextEncode",
+        "LTXVConditioning",
+        "EmptyLTXVLatentVideo",
+        "LTXVImgToVideoInplace",
+        "LTXVEmptyLatentAudio",
+        "LTXVConcatAVLatent",
+        "RandomNoise",
+        "KSamplerSelect",
+        "ManualSigmas",
+        "CFGGuider",
+        "SamplerCustomAdvanced",
+        "LTXVSeparateAVLatent",
+        "LatentUpscaleModelLoader",
+        "LTXVLatentUpsampler",
+        "VAEDecode",
+        "LTXVAudioVAEDecode",
+        "VHS_VideoCombine"
+      ],
+      "optional_nodes": [
+        "LTXVImgToVideo",
+        "UnetLoaderGGUF",
+        "VAELoader",
+        "VAEDecodeTiled",
+        "UpscaleModelLoader",
+        "ImageUpscaleWithModel"
+      ]
+    },
+    "mmaudio_v2a.json": {
+      "engine_backend": "mmaudio_v2a",
+      "description": "Universal post-render video-to-audio Foley and SFX synthesis via ComfyUI-MMAudio 44k v2.",
+      "required_custom_nodes": [
+        "ComfyUI-MMAudio",
+        "ComfyUI-VideoHelperSuite"
+      ],
+      "required_nodes": [
+        "VHS_LoadVideo",
+        "MMAudioModelLoader",
+        "MMAudioFeatureUtilsLoader",
+        "MMAudioSampler",
+        "SaveAudio"
+      ],
+      "optional_nodes": [
+        "MMAudioVoCoderLoader"
+      ]
+    },
+    "startframe_flux_schnell.json": {
+      "engine_backend": "wan22_i2v",
+      "description": "Ungated local start-frame image generation via bundled FLUX.1-schnell FP8 checkpoint with optional portrait identity conditioning.",
+      "required_custom_nodes": [],
+      "required_nodes": [
+        "CheckpointLoaderSimple",
+        "CLIPTextEncode",
+        "EmptySD3LatentImage",
+        "KSampler",
+        "VAEDecode",
+        "SaveImage"
+      ],
+      "optional_nodes": [
+        "VAEDecodeTiled",
+        "LoadImage"
+      ]
+    },
+    "startframe_sdxl_turbo.json": {
+      "engine_backend": "wan22_i2v",
+      "description": "Low-VRAM ungated local start-frame image generation via SDXL Turbo 1.0 FP16 checkpoint with optional portrait identity conditioning.",
+      "required_custom_nodes": [],
+      "required_nodes": [
+        "CheckpointLoaderSimple",
+        "CLIPTextEncode",
+        "EmptyLatentImage",
+        "KSampler",
+        "VAEDecode",
+        "SaveImage"
+      ],
+      "optional_nodes": [
+        "VAEDecodeTiled",
+        "LoadImage"
+      ]
+    },
+    "startframe_realvisxl.json": {
+      "engine_backend": "wan22_i2v",
+      "description": "Photorealistic local start-frame image generation via RealVisXL V5.0 FP16 checkpoint at 1280x720 with dpmpp_2m Karras sampling.",
+      "required_custom_nodes": [],
+      "required_nodes": [
+        "CheckpointLoaderSimple",
+        "CLIPTextEncode",
+        "EmptyLatentImage",
+        "KSampler",
+        "VAEDecode",
+        "SaveImage"
+      ],
+      "optional_nodes": [
+        "VAEDecodeTiled",
+        "LoadImage"
+      ]
+    },
+    "uni3c_3dcam.json": {
+      "engine_backend": "uni3c_3dcam",
+      "description": "Wan 2.1/2.2 6-DoF extrinsic 3D camera trajectory conditioning via Uni3C PCDController.",
+      "required_custom_nodes": [
+        "ComfyUI-KJNodes",
+        "ComfyUI-WanVideoWrapper",
+        "ComfyUI-VideoHelperSuite"
+      ],
+      "required_nodes": [
+        "LoadImage",
+        "ImageResizeKJv2",
+        "WanVideoModelLoader",
+        "WanVideoVAELoader",
+        "LoadWanVideoT5TextEncoder",
+        "WanVideoTextEncode",
+        "WanVideoImageToVideoEncode",
+        "WanVideoUni3C_ControlnetLoader",
+        "WanVideoUni3C_embeds",
+        "WanVideoSampler",
+        "WanVideoDecode",
+        "VHS_VideoCombine"
+      ],
+      "optional_nodes": [
+        "WanVideoBlockSwap",
+        "WanVideoTeaCache"
+      ]
+    },
+    "recammaster_v2v.json": {
+      "engine_backend": "recammaster_v2v",
+      "description": "Video-to-video perspective re-filming along target 3D camera trajectories using ReCamMaster Wan 2.1.",
+      "required_custom_nodes": [
+        "ComfyUI-KJNodes",
+        "ComfyUI-WanVideoWrapper",
+        "ComfyUI-VideoHelperSuite"
+      ],
+      "required_nodes": [
+        "VHS_LoadVideoPath",
+        "VHS_VideoInfo",
+        "ImageResizeKJv2",
+        "WanVideoModelLoader",
+        "WanVideoVAELoader",
+        "LoadWanVideoT5TextEncoder",
+        "WanVideoTextEncode",
+        "WanVideoReCamMasterCameraEmbed",
+        "WanVideoReCamMasterDefaultCamera",
+        "WanVideoSampler",
+        "WanVideoDecode",
+        "VHS_VideoCombine"
+      ],
+      "optional_nodes": [
+        "WanVideoBlockSwap",
+        "WanVideoTeaCache"
+      ]
+    }
+  }
+}

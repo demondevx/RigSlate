@@ -1,0 +1,333 @@
+{
+  "1": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": {
+      "ckpt_name": "ltx-2.3-22b-distilled-fp8.safetensors"
+    },
+    "_meta": {
+      "title": "Load LTX-2.3 22B Distilled FP8 Checkpoint"
+    }
+  },
+  "2": {
+    "class_type": "LTXAVTextEncoderLoader",
+    "inputs": {
+      "text_encoder": "gemma_3_12B_it_fp8_scaled.safetensors",
+      "ckpt_name": "ltx-2.3-22b-distilled-fp8.safetensors",
+      "device": "cpu"
+    },
+    "_meta": {
+      "title": "Load LTX-2.3 Gemma 3 12B Text Encoder"
+    }
+  },
+  "3": {
+    "class_type": "LTXVAudioVAELoader",
+    "inputs": {
+      "ckpt_name": "ltx-2.3-22b-distilled-fp8.safetensors"
+    },
+    "_meta": {
+      "title": "Load LTX-2.3 Audio VAE"
+    }
+  },
+  "4": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "start_frame.png",
+      "upload": "image"
+    },
+    "_meta": {
+      "title": "Load Start Frame Image"
+    }
+  },
+  "19": {
+    "class_type": "LTXVPreprocess",
+    "inputs": {
+      "image": ["4", 0],
+      "img_compression": 33
+    },
+    "_meta": {
+      "title": "LTX-2.3 Start Frame Preprocess"
+    }
+  },
+  "5": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["2", 0],
+      "text": "smooth cinema dolly push-in toward the subject, 35mm cinema lens"
+    },
+    "_meta": {
+      "title": "Positive Prompt Conditioning"
+    }
+  },
+  "6": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["2", 0],
+      "text": "blurry, distorted, jittery camera, temporal flickering, overexposed, low quality, artifacts"
+    },
+    "_meta": {
+      "title": "Negative Prompt Conditioning"
+    }
+  },
+  "7": {
+    "class_type": "LTXVConditioning",
+    "inputs": {
+      "positive": ["5", 0],
+      "negative": ["6", 0],
+      "frame_rate": 24
+    },
+    "_meta": {
+      "title": "LTX-2.3 Frame Rate Conditioning"
+    }
+  },
+  "20": {
+    "class_type": "EmptyLTXVLatentVideo",
+    "inputs": {
+      "width": 640,
+      "height": 352,
+      "length": 97,
+      "batch_size": 1
+    },
+    "_meta": {
+      "title": "Stage 1 Empty LTX-2.3 Video Latent (640x352)"
+    }
+  },
+  "8": {
+    "class_type": "LTXVImgToVideoInplace",
+    "inputs": {
+      "vae": ["1", 2],
+      "image": ["19", 0],
+      "latent": ["20", 0],
+      "strength": 0.85,
+      "bypass": false
+    },
+    "_meta": {
+      "title": "Stage 1 LTX-2.3 Image-to-Video Inplace Conditioning"
+    }
+  },
+  "14": {
+    "class_type": "LTXVEmptyLatentAudio",
+    "inputs": {
+      "frames_number": 97,
+      "frame_rate": 24,
+      "batch_size": 1,
+      "audio_vae": ["3", 0]
+    },
+    "_meta": {
+      "title": "Empty LTX-2.3 Audio Latent"
+    }
+  },
+  "15": {
+    "class_type": "LTXVConcatAVLatent",
+    "inputs": {
+      "video_latent": ["8", 0],
+      "audio_latent": ["14", 0]
+    },
+    "_meta": {
+      "title": "Stage 1 Concatenate LTX-2.3 Video and Audio Latents"
+    }
+  },
+  "21": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": 42
+    },
+    "_meta": {
+      "title": "Stage 1 Random Noise"
+    }
+  },
+  "22": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "_meta": {
+      "title": "Stage 1 Sampler Select (Euler)"
+    }
+  },
+  "23": {
+    "class_type": "ManualSigmas",
+    "inputs": {
+      "sigmas": "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"
+    },
+    "_meta": {
+      "title": "Stage 1 Distilled Sigma Schedule"
+    }
+  },
+  "24": {
+    "class_type": "CFGGuider",
+    "inputs": {
+      "model": ["1", 0],
+      "positive": ["7", 0],
+      "negative": ["7", 1],
+      "cfg": 1.0
+    },
+    "_meta": {
+      "title": "Stage 1 CFG Guider"
+    }
+  },
+  "9": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": ["21", 0],
+      "guider": ["24", 0],
+      "sampler": ["22", 0],
+      "sigmas": ["23", 0],
+      "latent_image": ["15", 0]
+    },
+    "_meta": {
+      "title": "Stage 1 Joint AV Distilled Sampler"
+    }
+  },
+  "16": {
+    "class_type": "LTXVSeparateAVLatent",
+    "inputs": {
+      "av_latent": ["9", 0]
+    },
+    "_meta": {
+      "title": "Stage 1 Separate Video and Audio Latents"
+    }
+  },
+  "25": {
+    "class_type": "LatentUpscaleModelLoader",
+    "inputs": {
+      "model_name": "ltx-2.3-spatial-upscaler-x2-1.1.safetensors"
+    },
+    "_meta": {
+      "title": "Load LTX-2.3 Spatial 2x Latent Upscaler"
+    }
+  },
+  "26": {
+    "class_type": "LTXVLatentUpsampler",
+    "inputs": {
+      "samples": ["16", 0],
+      "upscale_model": ["25", 0],
+      "vae": ["1", 2]
+    },
+    "_meta": {
+      "title": "Spatial 2x Latent Upsample (1280x704)"
+    }
+  },
+  "27": {
+    "class_type": "LTXVImgToVideoInplace",
+    "inputs": {
+      "vae": ["1", 2],
+      "image": ["19", 0],
+      "latent": ["26", 0],
+      "strength": 0.85,
+      "bypass": false
+    },
+    "_meta": {
+      "title": "Stage 2 LTX-2.3 Image-to-Video Inplace Conditioning"
+    }
+  },
+  "28": {
+    "class_type": "LTXVConcatAVLatent",
+    "inputs": {
+      "video_latent": ["27", 0],
+      "audio_latent": ["16", 1]
+    },
+    "_meta": {
+      "title": "Stage 2 Concatenate Upscaled Video and Audio Latents"
+    }
+  },
+  "29": {
+    "class_type": "RandomNoise",
+    "inputs": {
+      "noise_seed": 42
+    },
+    "_meta": {
+      "title": "Stage 2 Random Noise"
+    }
+  },
+  "30": {
+    "class_type": "KSamplerSelect",
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "_meta": {
+      "title": "Stage 2 Sampler Select (Euler)"
+    }
+  },
+  "31": {
+    "class_type": "ManualSigmas",
+    "inputs": {
+      "sigmas": "0.909375, 0.725, 0.421875, 0.0"
+    },
+    "_meta": {
+      "title": "Stage 2 Refinement Sigma Schedule"
+    }
+  },
+  "32": {
+    "class_type": "CFGGuider",
+    "inputs": {
+      "model": ["1", 0],
+      "positive": ["7", 0],
+      "negative": ["7", 1],
+      "cfg": 1.0
+    },
+    "_meta": {
+      "title": "Stage 2 CFG Guider"
+    }
+  },
+  "33": {
+    "class_type": "SamplerCustomAdvanced",
+    "inputs": {
+      "noise": ["29", 0],
+      "guider": ["32", 0],
+      "sampler": ["30", 0],
+      "sigmas": ["31", 0],
+      "latent_image": ["28", 0]
+    },
+    "_meta": {
+      "title": "Stage 2 HD Joint AV Refinement Sampler"
+    }
+  },
+  "34": {
+    "class_type": "LTXVSeparateAVLatent",
+    "inputs": {
+      "av_latent": ["33", 0]
+    },
+    "_meta": {
+      "title": "Stage 2 Separate Video and Audio Latents"
+    }
+  },
+  "10": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["34", 0],
+      "vae": ["1", 2]
+    },
+    "_meta": {
+      "title": "VAE Decode Video"
+    }
+  },
+  "17": {
+    "class_type": "LTXVAudioVAEDecode",
+    "inputs": {
+      "samples": ["34", 1],
+      "audio_vae": ["3", 0]
+    },
+    "_meta": {
+      "title": "Decode LTX-2.3 Audio Latent"
+    }
+  },
+  "11": {
+    "class_type": "VHS_VideoCombine",
+    "inputs": {
+      "images": ["10", 0],
+      "audio": ["17", 0],
+      "frame_rate": 24,
+      "loop_count": 0,
+      "filename_prefix": "rigslate_ltx_take",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 19,
+      "save_metadata": true,
+      "pingpong": false,
+      "save_output": true
+    },
+    "_meta": {
+      "title": "Combine Video and Audio (MP4)"
+    }
+  }
+}

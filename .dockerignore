@@ -1,0 +1,38 @@
+.git
+.*.json
+
+# Frontend dependencies and build output
+node_modules
+**/node_modules
+apps/web/node_modules
+apps/web/dist
+apps/web/.vite
+coverage
+
+# Python environments and caches
+.venv
+apps/server/.venv
+__pycache__
+**/__pycache__
+*.py[cod]
+*.egg-info
+.pytest_cache
+**/.pytest_cache
+.mypy_cache
+**/.mypy_cache
+.ruff_cache
+**/.ruff_cache
+
+# Local runtime state and secrets
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env*
+.rigslate
+
+# Non-runtime repository directories
+tests
+docs
+Documentation
+.github

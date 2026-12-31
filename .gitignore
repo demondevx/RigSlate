@@ -1,0 +1,61 @@
+# Local planning specifications (kept local, excluded from public repository)
+Documentation/
+
+# Local workspace, agent, and notebook scratch files
+.praxloop.json
+.praxloop-old*.json
+.praxloop/
+.praxloop/confighistory/
+.agents/
+.claude/
+.cursor/
+.colab/
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+SKILL.md
+*.ipynb
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / Frontend
+node_modules/
+dist/
+build/
+.vite/
+coverage/
+
+# Test and browser artifacts
+test-results/
+playwright-report/
+blob-report/
+
+# Local runtime data, secrets, databases, samples, and model caches
+.env
+.env.*
+*.db
+*.db-*
+*.sqlite
+*.sqlite*
+.rigslate/
+samples/
+*.log
+
+# OS and editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+*.bak
+*.orig
+*.swp
+*~

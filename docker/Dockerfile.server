@@ -1,0 +1,75 @@
+# MIT-licensed RigSlate control plane and prebuilt Studio UI.
+# ComfyUI (GPL-3.0) is intentionally excluded and runs in Dockerfile.engine.
+
+FROM node:22-slim AS web-builder
+
+WORKDIR /src
+
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+
+RUN corepack enable && corepack prepare pnpm@10 --activate
+
+COPY pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY apps/web/package.json ./apps/web/package.json
+
+RUN pnpm install --frozen-lockfile
+
+COPY apps/web ./apps/web
+
+RUN pnpm --dir apps/web build
+
+
+FROM python:3.12-slim AS runtime
+
+LABEL org.opencontainers.image.title="RigSlate Control Plane" \
+      org.opencontainers.image.description="MIT-licensed RigSlate FastAPI control plane and Studio web UI" \
+      org.opencontainers.image.licenses="MIT"
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    UV_LINK_MODE=copy \
+    UV_NO_CACHE=1 \
+    PATH="/app/apps/server/.venv/bin:${PATH}" \
+    RIGSLATE_HOME=/data/home \
+    RIGSLATE_HOME_DIR=/data/home \
+    RIGSLATE_PROJECTS_ROOT=/data/projects \
+    RIGSLATE_MODELS_DIR=/data/models \
+    RIGSLATE_REPO_ROOT=/app \
+    RIGSLATE_HOST=0.0.0.0 \
+    RIGSLATE_ALLOW_LAN_HOST=1 \
+    RIGSLATE_PORT=8420
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        ffmpeg \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip install --no-cache-dir uv
+
+COPY apps/server /app/apps/server
+COPY registry /app/registry
+COPY engine/nodes_manifest.json /app/engine/nodes_manifest.json
+COPY engine/workflows /app/engine/workflows
+COPY scripts/rigslate.py /app/scripts/rigslate.py
+COPY --from=web-builder /src/apps/web/dist /app/apps/web/dist
+
+RUN uv sync --directory /app/apps/server --no-dev
+
+# Match UID/GID 10001 across server and engine so shared /data/models volumes stay writable.
+RUN groupadd --system --gid 10001 rigslate \
+    && useradd --system --uid 10001 --gid rigslate --home-dir /data/home --shell /usr/sbin/nologin rigslate \
+    && mkdir -p /data/home /data/projects /data/models \
+    && chown -R rigslate:rigslate /data
+
+EXPOSE 8420
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8420/api/v1/health || exit 1
+
+USER rigslate
+
+CMD ["uvicorn", "rigslate_server.main:app", "--host", "0.0.0.0", "--port", "8420"]

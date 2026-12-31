@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="260" viewBox="0 0 1200 260" role="img" aria-label="RigSlate - Local-First AI Cinema Camera and Synchronized Audio Studio">
+  <defs>
+    <linearGradient id="heroBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0D12"/>
+      <stop offset="58%" stop-color="#131720"/>
+      <stop offset="100%" stop-color="#1B1412"/>
+    </linearGradient>
+    <radialGradient id="amberGlow" cx="86%" cy="24%" r="44%">
+      <stop offset="0%" stop-color="#E05A2B" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#E05A2B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E05A2B"/>
+      <stop offset="100%" stop-color="#F28D5E"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="1198" height="258" rx="20" fill="url(#heroBg)" stroke="#272D3B" stroke-width="1.5"/>
+  <rect x="1" y="1" width="1198" height="258" rx="20" fill="url(#amberGlow)"/>
+  <path d="M28 46 V28 H46 M1154 28 H1172 V46 M28 214 V232 H46 M1154 232 H1172 V214" fill="none" stroke="#3A4254" stroke-width="1.6" stroke-linecap="round"/>
+  <g transform="translate(56, 54)">
+    <rect width="56" height="56" rx="14" fill="#1A1D26" stroke="#E05A2B" stroke-opacity="0.7" stroke-width="1.4"/>
+    <circle cx="28" cy="28" r="14.5" fill="none" stroke="#F2F4F8" stroke-width="1.8"/>
+    <circle cx="28" cy="28" r="5.5" fill="#E05A2B"/>
+    <path d="M28 13.5 L34 24 M42.5 28 L32 34 M28 42.5 L22 32 M13.5 28 L24 22" stroke="#9CA3B2" stroke-width="1.3" stroke-linecap="round"/>
+  </g>
+  <text x="130" y="88" fill="#F2F4F8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="42" font-weight="700" letter-spacing="-0.8">RigSlate</text>
+  <rect x="308" y="63" width="72" height="26" rx="13" fill="#261915" stroke="#E05A2B" stroke-opacity="0.75" stroke-width="1"/>
+  <text x="344" y="80" text-anchor="middle" fill="#F5A482" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600">v0.1.0</text>
+  <rect x="390" y="63" width="118" height="26" rx="13" fill="#17211C" stroke="#3FB97C" stroke-opacity="0.65" stroke-width="1"/>
+  <text x="449" y="80" text-anchor="middle" fill="#8CE2B5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600">MIT License</text>
+  <text x="130" y="121" fill="#B6BFCE" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="400">Self-hosted, local-first camera-controlled AI video and synchronized audio studio</text>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" font-size="12.5" font-weight="600">
+    <rect x="56" y="158" width="248" height="32" rx="16" fill="#171B24" stroke="#2D3445" stroke-width="1"/>
+    <circle cx="74" cy="174" r="3.5" fill="#E05A2B"/>
+    <text x="86" y="178.5" fill="#E8ECF4">Wan 2.2 Dual-Expert MoE 720p</text>
+    <rect x="316" y="158" width="242" height="32" rx="16" fill="#171B24" stroke="#2D3445" stroke-width="1"/>
+    <circle cx="334" cy="174" r="3.5" fill="#E05A2B"/>
+    <text x="346" y="178.5" fill="#E8ECF4">LTX-2.3 2-Stage HD Native AV</text>
+    <rect x="570" y="158" width="206" height="32" rx="16" fill="#171B24" stroke="#2D3445" stroke-width="1"/>
+    <circle cx="588" cy="174" r="3.5" fill="#3FB97C"/>
+    <text x="600" y="178.5" fill="#E8ECF4">24 fps MMAudio Foley</text>
+    <rect x="788" y="158" width="176" height="32" rx="16" fill="#171B24" stroke="#2D3445" stroke-width="1"/>
+    <circle cx="806" cy="174" r="3.5" fill="#E2A93B"/>
+    <text x="818" y="178.5" fill="#E8ECF4">5 Visual Style Modes</text>
+    <rect x="976" y="158" width="168" height="32" rx="16" fill="#171B24" stroke="#2D3445" stroke-width="1"/>
+    <circle cx="994" cy="174" r="3.5" fill="#7CA5F8"/>
+    <text x="1006" y="178.5" fill="#E8ECF4">8 GB to 24 GB+ VRAM</text>
+  </g>
+  <rect x="56" y="210" width="1088" height="2" rx="1" fill="url(#accentBar)" opacity="0.45"/>
+  <text x="56" y="235" fill="#929BB0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5">127.0.0.1 LOCAL-ONLY  |  57 UNGATED SHA-256 WEIGHTS  |  24 CAMERA PRESETS  |  3D UNI3C PATHS  |  ZERO API KEYS</text>
+</svg>

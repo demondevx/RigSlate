@@ -1,0 +1,102 @@
+services:
+  engine:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.engine
+    restart: unless-stopped
+    expose:
+      - "8188"
+    volumes:
+      - rigslate_models:/data/models
+    networks:
+      - rigslate_net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8188/system_stats"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities:
+                - gpu
+
+  server:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.server
+    restart: unless-stopped
+    depends_on:
+      engine:
+        condition: service_healthy
+    environment:
+      RIGSLATE_ENGINE: comfyui
+      RIGSLATE_ENGINE_URL: http://engine:8188
+      RIGSLATE_ALLOW_LAN_ENGINE: "1"
+      RIGSLATE_MANAGED_ENGINE: "0"
+      RIGSLATE_HOME: /data/home
+      RIGSLATE_HOME_DIR: /data/home
+      RIGSLATE_PROJECTS_ROOT: /data/projects
+      RIGSLATE_MODELS_DIR: /data/models
+      RIGSLATE_HOST: 0.0.0.0
+      RIGSLATE_ALLOW_LAN_HOST: "1"
+      RIGSLATE_PORT: "8420"
+    ports:
+      - "127.0.0.1:8420:8420"
+    volumes:
+      - rigslate_models:/data/models
+      - rigslate_projects:/data/projects
+      - rigslate_home:/data/home
+    networks:
+      - rigslate_net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8420/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  server-mock:
+    profiles:
+      - mock
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.server
+    restart: unless-stopped
+    environment:
+      RIGSLATE_ENGINE: mock
+      RIGSLATE_MANAGED_ENGINE: "0"
+      RIGSLATE_HOME: /data/home
+      RIGSLATE_HOME_DIR: /data/home
+      RIGSLATE_PROJECTS_ROOT: /data/projects
+      RIGSLATE_MODELS_DIR: /data/models
+      RIGSLATE_HOST: 0.0.0.0
+      RIGSLATE_ALLOW_LAN_HOST: "1"
+      RIGSLATE_PORT: "8420"
+    ports:
+      - "127.0.0.1:8420:8420"
+    volumes:
+      - rigslate_models:/data/models
+      - rigslate_projects:/data/projects
+      - rigslate_home:/data/home
+    networks:
+      - rigslate_net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8420/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  rigslate_net:
+    driver: bridge
+
+volumes:
+  rigslate_models:
+  rigslate_projects:
+  rigslate_home:

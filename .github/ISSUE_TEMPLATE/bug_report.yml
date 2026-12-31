@@ -1,0 +1,95 @@
+name: Bug Report
+description: Report a reproducible defect in RigSlate (control plane, web studio, CLI, or engine bridge).
+title: "[Bug]: "
+labels: ["bug"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a defect in RigSlate. Provide the environment details and `rigslate doctor` diagnostics below so maintainers can reproduce the issue locally.
+
+  - type: dropdown
+    id: hardware_tier
+    attributes:
+      label: Hardware Tier
+      description: Select the GPU VRAM profile or zero-GPU mock mode active when the issue occurred.
+      options:
+        - Low VRAM (8-10 GB)
+        - Mid VRAM (11-15 GB)
+        - Standard VRAM (16-20 GB)
+        - Pro VRAM (24 GB+)
+        - Zero-GPU Mock Mode
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os_platform
+    attributes:
+      label: Operating System / Platform
+      description: Select the host operating system or container environment.
+      options:
+        - Windows 11
+        - Windows 10
+        - Ubuntu / Linux
+        - macOS
+        - Docker (NVIDIA)
+    validations:
+      required: true
+
+  - type: textarea
+    id: rigslate_doctor
+    attributes:
+      label: rigslate doctor Output
+      description: Run `rigslate doctor` (or `python scripts/rigslate.py doctor`) and paste the output below. Local filesystem paths are redacted automatically.
+      placeholder: |
+        Paste the output of `rigslate doctor` or `python scripts/rigslate.py doctor` here.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary (Actual vs Expected Behavior)
+      description: Describe what happened and what you expected to happen instead.
+      placeholder: |
+        Actual behavior:
+        Expected behavior:
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro_steps
+    attributes:
+      label: Steps to Reproduce
+      description: Provide exact steps, generation mode, camera preset, resolution, and input details needed to reproduce the problem.
+      placeholder: |
+        1. Start RigSlate with ...
+        2. Select mode and camera preset ...
+        3. Run action ...
+        4. Observe error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: engine_logs
+    attributes:
+      label: Relevant Engine or Server Logs
+      description: Optional. Paste relevant error lines from `~/.rigslate/logs/engine.log` or `~/.rigslate/logs/server.log`. Omit any private media paths or local tokens.
+      placeholder: |
+        Paste relevant excerpts from engine.log or server.log here.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Verification Checklist
+      description: Confirm both items before submitting.
+      options:
+        - label: I am using ungated open-weight `.safetensors` or `.gguf` weights (no pickle `.ckpt`/`.pt`/`.bin` files).
+          required: true
+        - label: I verified this issue against the latest `main` branch and searched existing issues for duplicates.
+          required: true

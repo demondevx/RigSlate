@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="141" height="36" viewBox="0 0 141 36" role="img" aria-label="Quick Start">
+  <defs>
+    <linearGradient id="bg_btn_quick_start" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E86434"/>
+      <stop offset="100%" stop-color="#C24319"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.75" y="0.75" width="139.5" height="34.5" rx="17.5" fill="url(#bg_btn_quick_start)" stroke="#F48B64" stroke-opacity="0.55" stroke-width="1.2"/>
+  <g transform="translate(16, 10.0)"><polyline points="3.2,4.5 6.8,8 3.2,11.5" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><line x1="8.4" y1="11.5" x2="13" y2="11.5" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/></g>
+  <text x="40" y="22.4" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" letter-spacing="0.15">Quick Start</text>
+</svg>

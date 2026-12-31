@@ -1,0 +1,130 @@
+# Isolated GPL-3.0 ComfyUI CUDA 12.4 inference runtime.
+# Communicates with the MIT RigSlate control plane strictly over HTTP and WebSocket.
+
+FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
+
+LABEL org.opencontainers.image.title="RigSlate ComfyUI Inference Engine" \
+      org.opencontainers.image.description="Isolated GPL-3.0 ComfyUI CUDA 12.4 runtime with pinned custom nodes" \
+      org.opencontainers.image.licenses="GPL-3.0"
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        ffmpeg \
+        git \
+        libgl1 \
+        libglib2.0-0 \
+        python3 \
+        python3-pip \
+        python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY engine/nodes_manifest.json /opt/rigslate/nodes_manifest.json
+
+# Clone ComfyUI and every custom node at the exact commit SHAs pinned in nodes_manifest.json.
+RUN printf '%s\n' \
+    'import json' \
+    'import pathlib' \
+    'import subprocess' \
+    '' \
+    'manifest = json.loads(pathlib.Path("/opt/rigslate/nodes_manifest.json").read_text(encoding="utf-8"))' \
+    'root = pathlib.Path("/opt/comfyui")' \
+    '' \
+    'def checkout_pinned(repo_url: str, commit: str, target: pathlib.Path) -> None:' \
+    '    target.parent.mkdir(parents=True, exist_ok=True)' \
+    '    subprocess.run(["git", "init", str(target)], check=True)' \
+    '    subprocess.run(["git", "-C", str(target), "remote", "add", "origin", repo_url], check=True)' \
+    '    fetched = subprocess.run(["git", "-C", str(target), "fetch", "--depth", "1", "origin", commit])' \
+    '    if fetched.returncode == 0:' \
+    '        subprocess.run(["git", "-C", str(target), "checkout", "--detach", "FETCH_HEAD"], check=True)' \
+    '    else:' \
+    '        subprocess.run(["git", "-C", str(target), "fetch", "origin"], check=True)' \
+    '        subprocess.run(["git", "-C", str(target), "checkout", "--detach", commit], check=True)' \
+    '    actual = subprocess.check_output(["git", "-C", str(target), "rev-parse", "HEAD"], text=True).strip()' \
+    '    if actual != commit:' \
+    '        raise RuntimeError(f"Expected commit {commit} at {target}, got {actual}")' \
+    '' \
+    'comfy = manifest["comfyui"]' \
+    'comfy_repo = comfy.get("repo_url") or comfy["repo"]' \
+    'checkout_pinned(comfy_repo, comfy["commit"], root)' \
+    '' \
+    'for node in manifest.get("custom_nodes", []):' \
+    '    node_repo = node.get("repo_url") or node["repo"]' \
+    '    node_dir = node.get("dir_name") or node["name"]' \
+    '    install_subdir = node.get("install_subdir") or ("custom_nodes/" + node_dir)' \
+    '    checkout_pinned(node_repo, node["commit"], root / install_subdir)' \
+    > /opt/rigslate/bootstrap_engine.py \
+    && python3 /opt/rigslate/bootstrap_engine.py \
+    && rm -f /opt/rigslate/bootstrap_engine.py
+
+RUN python3 -m venv /opt/comfyui/.venv \
+    && /opt/comfyui/.venv/bin/pip install --upgrade pip wheel setuptools \
+    && /opt/comfyui/.venv/bin/pip install \
+        --index-url https://download.pytorch.org/whl/cu124 \
+        torch torchvision torchaudio \
+    && /opt/comfyui/.venv/bin/pip install -r /opt/comfyui/requirements.txt \
+    && printf '%s\n' \
+        'import json' \
+        'import pathlib' \
+        'import subprocess' \
+        '' \
+        'manifest = json.loads(pathlib.Path("/opt/rigslate/nodes_manifest.json").read_text(encoding="utf-8"))' \
+        'root = pathlib.Path("/opt/comfyui")' \
+        'pip_bin = "/opt/comfyui/.venv/bin/pip"' \
+        '' \
+        'for node in manifest.get("custom_nodes", []):' \
+        '    node_dir = node.get("dir_name") or node["name"]' \
+        '    install_subdir = node.get("install_subdir") or ("custom_nodes/" + node_dir)' \
+        '    req_name = node.get("requirements_file") or "requirements.txt"' \
+        '    req_path = root / install_subdir / req_name' \
+        '    if req_path.is_file():' \
+        '        subprocess.run([pip_bin, "install", "-r", str(req_path)], check=True)' \
+        > /opt/rigslate/install_node_reqs.py \
+    && /opt/comfyui/.venv/bin/python /opt/rigslate/install_node_reqs.py \
+    && rm -f /opt/rigslate/install_node_reqs.py
+
+RUN printf '%s\n' \
+    'rigslate:' \
+    '  base_path: /data/models' \
+    '  checkpoints: checkpoints' \
+    '  diffusion_models: diffusion_models' \
+    '  unet: diffusion_models' \
+    '  loras: loras' \
+    '  vae: vae' \
+    '  text_encoders: text_encoders' \
+    '  clip: text_encoders' \
+    '  clip_vision: clip_vision' \
+    '  upscale_models: upscale_models' \
+    '  latent_upscale_models: latent_upscale_models' \
+    '  mmaudio: mmaudio' \
+    > /opt/comfyui/extra_model_paths.yaml
+
+# Pre-create shared model directories with server UID/GID 10001 so volume init stays writable.
+RUN mkdir -p \
+        /data/models/checkpoints \
+        /data/models/diffusion_models \
+        /data/models/loras \
+        /data/models/vae \
+        /data/models/text_encoders \
+        /data/models/clip_vision \
+        /data/models/upscale_models \
+        /data/models/latent_upscale_models \
+        /data/models/mmaudio \
+        /data/models/.downloads \
+    && chown -R 10001:10001 /data/models \
+    && chmod -R 0775 /data/models
+
+WORKDIR /opt/comfyui
+
+EXPOSE 8188
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=10 \
+    CMD curl -fsS http://127.0.0.1:8188/system_stats || exit 1
+
+CMD ["/opt/comfyui/.venv/bin/python", "/opt/comfyui/main.py", "--listen", "0.0.0.0", "--port", "8188", "--disable-auto-launch", "--extra-model-paths-config", "/opt/comfyui/extra_model_paths.yaml"]

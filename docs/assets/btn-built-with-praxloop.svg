@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="202" height="36" viewBox="0 0 202 36" role="img" aria-label="Built with Praxloop">
+  <defs>
+    <linearGradient id="bg_btn_built_with_praxloop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1D212B"/>
+      <stop offset="100%" stop-color="#13161D"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.75" y="0.75" width="200.5" height="34.5" rx="17.5" fill="url(#bg_btn_built_with_praxloop)" stroke="#313849" stroke-opacity="0.95" stroke-width="1.2"/>
+  <g transform="translate(16, 10.0)"><circle cx="8" cy="8" r="5.2" fill="none" stroke="#E05A2B" stroke-width="1.7" stroke-dasharray="22 7" stroke-linecap="round"/><circle cx="8" cy="8" r="2" fill="#E05A2B"/></g>
+  <text x="40" y="22.4" fill="#ECF0F7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" letter-spacing="0.15">Built with Praxloop</text>
+</svg>

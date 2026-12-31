@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Sync server dependencies
+        run: uv sync --directory apps/server --dev
+      - name: Lint and typecheck server, tests, and scripts
+        run: |
+          uv run --directory apps/server ruff check . ../../tests ../../scripts/rigslate.py ../../scripts/generate_preset_previews.py
+          uv run --directory apps/server mypy rigslate_server ../../tests/gpu_smoke/gpu_smoke_runner.py
+      - name: Run unit and mock integration tests
+        run: uv run --directory apps/server pytest
+      - name: Verify CLI doctor and dry-run download
+        run: |
+          uv run --directory apps/server python ../../scripts/rigslate.py doctor --mock --json
+          uv run --directory apps/server python ../../scripts/rigslate.py download --tier tier_mid_12g --dry-run
+      - name: Verify POSIX installer syntax and dry-run
+        run: bash -n scripts/install.sh && bash scripts/install.sh --dry-run
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile || pnpm install
+      - name: Typecheck, lint, test, and build web
+        run: |
+          pnpm --dir apps/web typecheck
+          pnpm --dir apps/web lint
+          pnpm --dir apps/web test
+          pnpm --dir apps/web build

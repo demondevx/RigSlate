@@ -1,0 +1,933 @@
+[
+  {
+    "schema_version": "1.0",
+    "id": "dolly_push_in",
+    "name": "Dolly Push-In",
+    "category": "push_pull",
+    "description": "Smooth forward track toward subject center",
+    "preview_media": "previews/dolly_push_in.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_dolly_in_v1",
+      "filename": "wan_cam_dolly_in_v1.safetensors",
+      "trigger_phrase": "Push-in camera",
+      "default_strength": 0.7,
+      "min_strength": 0.3,
+      "max_strength": 1.3
+    },
+    "prompt_directives": {
+      "prefix": "Push-in camera, smooth forward cinema dolly moving closer toward the subject center so the subject grows larger in frame, natural subject motion and realistic parallax",
+      "suffix": "natural motion blur, consistent lighting, steady forward track rail motion"
+    },
+    "defaults": {
+      "speed_curve": "ease_in_out",
+      "lens_mm": 35,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "linear_z",
+      "delta_z": -1.2,
+      "easing": "cubic_in_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.5, "position": [0.0, 0.0, 2.4], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 1.0, "position": [0.0, 0.0, 1.8], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "dolly_pull_out",
+    "name": "Dolly Pull-Out",
+    "category": "push_pull",
+    "description": "Steady backward reveal expanding scene context",
+    "preview_media": "previews/dolly_pull_out.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_dolly_out_v1",
+      "filename": "wan_cam_dolly_out_v1.safetensors",
+      "trigger_phrase": "cr34sh crash zoom out effect",
+      "default_strength": 0.65,
+      "min_strength": 0.3,
+      "max_strength": 1.3
+    },
+    "prompt_directives": {
+      "prefix": "steady backward cinema dolly pull-out revealing wider surrounding environment, level horizon",
+      "suffix": "continuous perspective expansion, natural depth cues, stable lighting"
+    },
+    "defaults": {
+      "speed_curve": "ease_in_out",
+      "lens_mm": 35,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "linear_z",
+      "delta_z": 1.4,
+      "easing": "cubic_in_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.5, "position": [0.0, 0.0, 2.7], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 1.0, "position": [0.0, 0.0, 3.4], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "crash_zoom_in",
+    "name": "Crash Zoom In",
+    "category": "push_pull",
+    "description": "Rapid optical zoom punch into subject face or detail",
+    "preview_media": "previews/crash_zoom_in.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_crash_zoom_in_v1",
+      "filename": "wan_cam_crash_zoom_in_v1.safetensors",
+      "trigger_phrase": "cr34sh crash zoom in effect",
+      "default_strength": 1.1,
+      "min_strength": 0.5,
+      "max_strength": 1.5
+    },
+    "prompt_directives": {
+      "prefix": "fast aggressive optical crash zoom punching directly into the central subject detail",
+      "suffix": "radial zoom speed blur, tight framing lock, crisp final focus"
+    },
+    "defaults": {
+      "speed_curve": "ease_in",
+      "lens_mm": 50,
+      "duration_sec": 3
+    },
+    "trajectory_template": {
+      "type": "optical_zoom",
+      "delta_z": -0.2,
+      "fov_start_deg": 46.0,
+      "fov_end_deg": 16.1,
+      "easing": "quartic_in",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 46.0 },
+        { "t": 0.7, "position": [0.0, 0.0, 2.9], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 32.0 },
+        { "t": 1.0, "position": [0.0, 0.0, 2.8], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 16.1 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "vertigo_dolly_zoom",
+    "name": "Dolly Zoom (Vertigo)",
+    "category": "push_pull",
+    "description": "Simultaneous backward dolly and focal zoom compression",
+    "preview_media": "previews/vertigo_dolly_zoom.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_vertigo_zoom_v1",
+      "filename": "wan_cam_vertigo_zoom_v1.safetensors",
+      "trigger_phrase": "dolly zoom",
+      "default_strength": 1.0,
+      "min_strength": 0.45,
+      "max_strength": 1.45
+    },
+    "prompt_directives": {
+      "prefix": "vertigo dolly zoom effect moving backward while zooming lens inward, foreground scale locked as background compresses",
+      "suffix": "dramatic background perspective shift, steady centered subject framing"
+    },
+    "defaults": {
+      "speed_curve": "linear",
+      "lens_mm": 35,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "dolly_zoom",
+      "delta_z": 1.8,
+      "fov_start_deg": 53.1,
+      "fov_end_deg": 21.0,
+      "easing": "linear",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 },
+        { "t": 0.5, "position": [0.0, 0.0, 2.9], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 34.0 },
+        { "t": 1.0, "position": [0.0, 0.0, 3.8], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 21.0 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "truck_left",
+    "name": "Lateral Track Left",
+    "category": "dolly_track",
+    "description": "Sideways slider move left with foreground parallax",
+    "preview_media": "previews/truck_left.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_truck_left_v1",
+      "filename": "wan_cam_truck_left_v1.safetensors",
+      "trigger_phrase": "",
+      "default_strength": 0.85,
+      "min_strength": 0.3,
+      "max_strength": 1.3
+    },
+    "prompt_directives": {
+      "prefix": "smooth lateral tracking slider shot trucking sideways to the left with visible foreground parallax",
+      "suffix": "level camera rail, clean horizontal parallax separation, natural motion blur"
+    },
+    "defaults": {
+      "speed_curve": "ease_in_out",
+      "lens_mm": 35,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "linear_x",
+      "delta_x": -1.6,
+      "easing": "cubic_in_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.8, 0.0, 3.0], "look_at": [0.8, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.5, "position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 1.0, "position": [-0.8, 0.0, 3.0], "look_at": [-0.8, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "truck_right",
+    "name": "Lateral Track Right",
+    "category": "dolly_track",
+    "description": "Sideways slider move right with foreground parallax",
+    "preview_media": "previews/truck_right.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_truck_right_v1",
+      "filename": "wan_cam_truck_right_v1.safetensors",
+      "trigger_phrase": "",
+      "default_strength": 0.85,
+      "min_strength": 0.3,
+      "max_strength": 1.3
+    },
+    "prompt_directives": {
+      "prefix": "smooth lateral tracking slider shot trucking sideways to the right with visible foreground parallax",
+      "suffix": "level camera rail, clean horizontal parallax separation, natural motion blur"
+    },
+    "defaults": {
+      "speed_curve": "ease_in_out",
+      "lens_mm": 35,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "linear_x",
+      "delta_x": 1.6,
+      "easing": "cubic_in_out",
+      "keyframes": [
+        { "t": 0.0, "position": [-0.8, 0.0, 3.0], "look_at": [-0.8, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.5, "position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 1.0, "position": [0.8, 0.0, 3.0], "look_at": [0.8, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "pan_left",
+    "name": "Tripod Pan Left",
+    "category": "dolly_track",
+    "description": "Fixed-base horizontal sweep left",
+    "preview_media": "previews/pan_left.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_pan_left_v1",
+      "filename": "wan_cam_pan_left_v1.safetensors",
+      "trigger_phrase": "panorama",
+      "default_strength": 0.8,
+      "min_strength": 0.3,
+      "max_strength": 1.25
+    },
+    "prompt_directives": {
+      "prefix": "fluid-head tripod horizontal pan sweeping smoothly to the left from a stationary base",
+      "suffix": "zero camera translation, locked vertical level, smooth optical sweep"
+    },
+    "defaults": {
+      "speed_curve": "ease_in_out",
+      "lens_mm": 50,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "pan_yaw",
+      "yaw_deg": -45.0,
+      "easing": "cubic_in_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 3.0], "look_at": [0.75, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 27.0 },
+        { "t": 0.5, "position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 27.0 },
+        { "t": 1.0, "position": [0.0, 0.0, 3.0], "look_at": [-0.75, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 27.0 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "pan_right",
+    "name": "Tripod Pan Right",
+    "category": "dolly_track",
+    "description": "Fixed-base horizontal sweep right",
+    "preview_media": "previews/pan_right.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_pan_right_v1",
+      "filename": "wan_cam_pan_right_v1.safetensors",
+      "trigger_phrase": "panorama",
+      "default_strength": 0.8,
+      "min_strength": 0.3,
+      "max_strength": 1.25
+    },
+    "prompt_directives": {
+      "prefix": "fluid-head tripod horizontal pan sweeping smoothly to the right from a stationary base",
+      "suffix": "zero camera translation, locked vertical level, smooth optical sweep"
+    },
+    "defaults": {
+      "speed_curve": "ease_in_out",
+      "lens_mm": 50,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "pan_yaw",
+      "yaw_deg": 45.0,
+      "easing": "cubic_in_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 3.0], "look_at": [-0.75, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 27.0 },
+        { "t": 0.5, "position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 27.0 },
+        { "t": 1.0, "position": [0.0, 0.0, 3.0], "look_at": [0.75, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 27.0 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "orbit_cw_180",
+    "name": "Half Orbit Clockwise",
+    "category": "orbit_arc",
+    "description": "Curved tracking arc circling clockwise around subject",
+    "preview_media": "previews/orbit_cw_180.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_orbit_cw_v1",
+      "filename": "wan_cam_orbit_cw.safetensors",
+      "trigger_phrase": "orbit 360",
+      "default_strength": 0.9,
+      "min_strength": 0.35,
+      "max_strength": 1.35
+    },
+    "prompt_directives": {
+      "prefix": "curved cinema orbit arc gliding clockwise around the central subject, constant focal distance",
+      "suffix": "consistent three-dimensional parallax, stable horizon, clean subject lock"
+    },
+    "defaults": {
+      "speed_curve": "ease_in_out",
+      "lens_mm": 35,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "orbit_arc",
+      "orbit_angle_deg": 180.0,
+      "orbit_radius": 2.8,
+      "direction": "clockwise",
+      "easing": "cubic_in_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 2.8], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.5, "position": [-2.8, 0.0, 0.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 1.0, "position": [0.0, 0.0, -2.8], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "orbit_ccw_180",
+    "name": "Half Orbit Counter-CW",
+    "category": "orbit_arc",
+    "description": "Curved tracking arc circling counter-clockwise around subject",
+    "preview_media": "previews/orbit_ccw_180.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_orbit_ccw_v1",
+      "filename": "wan_cam_orbit_ccw.safetensors",
+      "trigger_phrase": "camera rotation",
+      "default_strength": 0.9,
+      "min_strength": 0.35,
+      "max_strength": 1.35
+    },
+    "prompt_directives": {
+      "prefix": "curved cinema orbit arc gliding counter-clockwise around the central subject, constant focal distance",
+      "suffix": "consistent three-dimensional parallax, stable horizon, clean subject lock"
+    },
+    "defaults": {
+      "speed_curve": "ease_in_out",
+      "lens_mm": 35,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "orbit_arc",
+      "orbit_angle_deg": -180.0,
+      "orbit_radius": 2.8,
+      "direction": "counter_clockwise",
+      "easing": "cubic_in_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 2.8], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.5, "position": [2.8, 0.0, 0.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 1.0, "position": [0.0, 0.0, -2.8], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "orbit_360_hero",
+    "name": "360 Hero Orbit",
+    "category": "orbit_arc",
+    "description": "Full rotational sweep locking subject at center frame",
+    "preview_media": "previews/orbit_360_hero.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_orbit_360_v1",
+      "filename": "wan_cam_orbit_360_v1.safetensors",
+      "trigger_phrase": "0rb4it 360 degree orbit",
+      "default_strength": 1.0,
+      "min_strength": 0.45,
+      "max_strength": 1.45
+    },
+    "prompt_directives": {
+      "prefix": "full 360 degree hero orbit circling completely around the centered subject at constant angular speed",
+      "suffix": "continuous environmental wrap, locked center framing, consistent lighting direction"
+    },
+    "defaults": {
+      "speed_curve": "linear",
+      "lens_mm": 35,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "orbit_arc",
+      "orbit_angle_deg": 360.0,
+      "orbit_radius": 2.6,
+      "direction": "clockwise",
+      "easing": "linear",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 2.6], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.25, "position": [-2.6, 0.0, 0.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.5, "position": [0.0, 0.0, -2.6], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.75, "position": [2.6, 0.0, 0.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 1.0, "position": [0.0, 0.0, 2.6], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "low_arc_reveal",
+    "name": "Low-Angle Arc",
+    "category": "orbit_arc",
+    "description": "Low camera height arcing upward around subject",
+    "preview_media": "previews/low_arc_reveal.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_low_arc_v1",
+      "filename": "wan_cam_low_arc_v1.safetensors",
+      "trigger_phrase": "34Ar2c arc the camera moves in a smooth curve around",
+      "default_strength": 0.9,
+      "min_strength": 0.35,
+      "max_strength": 1.35
+    },
+    "prompt_directives": {
+      "prefix": "low-angle wide cinema arc sweeping around and rising upward to frame the heroic subject",
+      "suffix": "dramatic upward perspective, wide lens depth, smooth decelerating settle"
+    },
+    "defaults": {
+      "speed_curve": "ease_out",
+      "lens_mm": 24,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "rising_arc",
+      "orbit_angle_deg": 90.0,
+      "orbit_radius": 2.5,
+      "delta_y": 1.1,
+      "start_height_y": -0.7,
+      "easing": "cubic_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, -0.7, 2.5], "look_at": [0.0, 0.1, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 },
+        { "t": 0.5, "position": [-1.77, -0.1, 1.77], "look_at": [0.0, 0.1, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 },
+        { "t": 1.0, "position": [-2.5, 0.4, 0.0], "look_at": [0.0, 0.1, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "crane_up_reveal",
+    "name": "Crane Up Reveal",
+    "category": "crane_aerial",
+    "description": "Vertical jib rise tilting down to reveal environment",
+    "preview_media": "previews/crane_up_reveal.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_crane_up_v1",
+      "filename": "wan_cam_crane_up_v1.safetensors",
+      "trigger_phrase": "cr4n3 crane up effect",
+      "default_strength": 0.9,
+      "min_strength": 0.35,
+      "max_strength": 1.35
+    },
+    "prompt_directives": {
+      "prefix": "sweeping jib crane rising vertically upward while pitching gently downward to unveil the wider landscape",
+      "suffix": "expansive vertical parallax, stabilized crane head, wide establishing perspective"
+    },
+    "defaults": {
+      "speed_curve": "ease_in_out",
+      "lens_mm": 24,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "crane_jib",
+      "delta_y": 2.2,
+      "delta_z": 0.8,
+      "pitch_start_deg": 0.0,
+      "pitch_end_deg": -28.0,
+      "easing": "cubic_in_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 },
+        { "t": 0.5, "position": [0.0, 1.1, 3.4], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 },
+        { "t": 1.0, "position": [0.0, 2.2, 3.8], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "crane_down_land",
+    "name": "Crane Down Descent",
+    "category": "crane_aerial",
+    "description": "High-to-eye-level descending jib landing on subject",
+    "preview_media": "previews/crane_down_land.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_crane_down_v1",
+      "filename": "wan_cam_crane_down_v1.safetensors",
+      "trigger_phrase": "cr4n3 crane down camera motion",
+      "default_strength": 0.85,
+      "min_strength": 0.35,
+      "max_strength": 1.3
+    },
+    "prompt_directives": {
+      "prefix": "high crane descent gliding smoothly downward to eye level and settling cleanly onto the subject",
+      "suffix": "controlled deceleration, level landing frame, crisp foreground perspective"
+    },
+    "defaults": {
+      "speed_curve": "ease_out",
+      "lens_mm": 24,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "crane_jib",
+      "delta_y": -2.0,
+      "delta_z": -0.9,
+      "pitch_start_deg": -26.0,
+      "pitch_end_deg": 0.0,
+      "easing": "cubic_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 2.0, 3.6], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 },
+        { "t": 0.5, "position": [0.0, 0.8, 3.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 },
+        { "t": 1.0, "position": [0.0, 0.0, 2.7], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "fpv_dive",
+    "name": "FPV Drone Dive",
+    "category": "crane_aerial",
+    "description": "Aggressive pitched forward banking dive",
+    "preview_media": "previews/fpv_dive.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_fpv_dive_v1",
+      "filename": "wan_cam_fpv_dive_v1.safetensors",
+      "trigger_phrase": "cr4n3 crane down camera motion",
+      "default_strength": 1.15,
+      "min_strength": 0.5,
+      "max_strength": 1.5
+    },
+    "prompt_directives": {
+      "prefix": "high-speed FPV drone diving steeply forward with dynamic banking roll toward the target below",
+      "suffix": "accelerating wide-angle motion rush, dynamic horizon bank, crisp airflow parallax"
+    },
+    "defaults": {
+      "speed_curve": "ease_in",
+      "lens_mm": 24,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "fpv_dive",
+      "delta_y": -2.4,
+      "delta_z": -2.8,
+      "bank_roll_deg": 18.0,
+      "pitch_deg": -35.0,
+      "easing": "quadratic_in",
+      "keyframes": [
+        { "t": 0.0, "position": [0.6, 2.6, 4.2], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 },
+        { "t": 0.5, "position": [0.3, 1.5, 2.9], "look_at": [0.0, 0.0, 0.0], "roll_deg": 18.0, "fov_deg": 53.1 },
+        { "t": 1.0, "position": [0.0, 0.2, 1.4], "look_at": [0.0, 0.0, 0.0], "roll_deg": 8.0, "fov_deg": 53.1 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "overhead_godseye",
+    "name": "Top-Down Pullback",
+    "category": "crane_aerial",
+    "description": "Overhead 90-degree vertical ascent away from floor",
+    "preview_media": "previews/overhead_godseye.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_overhead_pullback_v1",
+      "filename": "wan_cam_overhead_pullback_v1.safetensors",
+      "trigger_phrase": "cr4n3 crane over the head movement",
+      "default_strength": 0.9,
+      "min_strength": 0.35,
+      "max_strength": 1.35
+    },
+    "prompt_directives": {
+      "prefix": "overhead top-down birds-eye camera rising straight up 90 degrees perpendicular to the ground plane",
+      "suffix": "orthographic vertical reveal, symmetrical top-down geometry, zero tilt drift"
+    },
+    "defaults": {
+      "speed_curve": "ease_in_out",
+      "lens_mm": 24,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "vertical_ascent",
+      "delta_y": 2.8,
+      "pitch_deg": -90.0,
+      "easing": "cubic_in_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 1.6, 0.01], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 },
+        { "t": 0.5, "position": [0.0, 3.0, 0.01], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 },
+        { "t": 1.0, "position": [0.0, 4.4, 0.01], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "locked_tripod",
+    "name": "Locked Tripod",
+    "category": "handheld_rig",
+    "description": "Zero camera drift isolating subject and background motion",
+    "preview_media": "previews/locked_tripod.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_locked_tripod_v1",
+      "filename": "wan_cam_locked_tripod_v1.safetensors",
+      "trigger_phrase": "",
+      "default_strength": 0.7,
+      "min_strength": 0.25,
+      "max_strength": 1.15
+    },
+    "prompt_directives": {
+      "prefix": "static locked-off heavy tripod shot with completely stationary camera frame, zero camera movement",
+      "suffix": "rigid architectural framing, natural subject and ambient environmental motion only"
+    },
+    "defaults": {
+      "speed_curve": "linear",
+      "lens_mm": 50,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "static_lock",
+      "delta_x": 0.0,
+      "delta_y": 0.0,
+      "delta_z": 0.0,
+      "shake_amplitude": 0.0,
+      "easing": "linear",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 27.0 },
+        { "t": 1.0, "position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 27.0 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "handheld_doc",
+    "name": "Documentary Handheld",
+    "category": "handheld_rig",
+    "description": "Subtle organic breathing and shoulder-rig sway",
+    "preview_media": "previews/handheld_doc.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_handheld_doc_v1",
+      "filename": "wan_cam_handheld_doc_v1.safetensors",
+      "trigger_phrase": "",
+      "default_strength": 0.8,
+      "min_strength": 0.3,
+      "max_strength": 1.25
+    },
+    "prompt_directives": {
+      "prefix": "intimate documentary shoulder-rig handheld camera with gentle organic operator breathing and micro-sway",
+      "suffix": "verite cinema realism, natural focal drift, unforced human camera energy"
+    },
+    "defaults": {
+      "speed_curve": "linear",
+      "lens_mm": 35,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "handheld_micro",
+      "shake_amplitude": 0.06,
+      "shake_freq_hz": 1.4,
+      "roll_drift_deg": 1.8,
+      "easing": "linear",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.25, "position": [0.04, 0.03, 2.98], "look_at": [0.02, 0.01, 0.0], "roll_deg": 1.2, "fov_deg": 37.8 },
+        { "t": 0.5, "position": [-0.03, -0.02, 3.02], "look_at": [-0.02, -0.01, 0.0], "roll_deg": -1.4, "fov_deg": 37.8 },
+        { "t": 0.75, "position": [0.05, -0.03, 2.99], "look_at": [0.01, 0.02, 0.0], "roll_deg": 0.9, "fov_deg": 37.8 },
+        { "t": 1.0, "position": [-0.02, 0.02, 3.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": -0.5, "fov_deg": 37.8 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "snorricam_chest",
+    "name": "Snorricam Body Rig",
+    "category": "handheld_rig",
+    "description": "Camera locked to torso while background rushes past",
+    "preview_media": "previews/snorricam_chest.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_snorricam_v1",
+      "filename": "wan_cam_snorricam_v1.safetensors",
+      "trigger_phrase": "walking from behind",
+      "default_strength": 1.05,
+      "min_strength": 0.45,
+      "max_strength": 1.45
+    },
+    "prompt_directives": {
+      "prefix": "chest-mounted Snorricam rig rigidly locked onto the subject face and torso while the surrounding background rushes past",
+      "suffix": "wide-angle close perspective, disorienting background motion parallax, locked subject placement"
+    },
+    "defaults": {
+      "speed_curve": "linear",
+      "lens_mm": 24,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "body_mount_lock",
+      "delta_z": 0.0,
+      "subject_lock_distance": 1.1,
+      "shake_amplitude": 0.04,
+      "easing": "linear",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 1.1], "look_at": [0.0, 0.05, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 },
+        { "t": 0.33, "position": [0.03, 0.04, 1.1], "look_at": [0.0, 0.05, 0.0], "roll_deg": -2.0, "fov_deg": 53.1 },
+        { "t": 0.66, "position": [-0.03, -0.02, 1.1], "look_at": [0.0, 0.05, 0.0], "roll_deg": 2.0, "fov_deg": 53.1 },
+        { "t": 1.0, "position": [0.0, 0.01, 1.1], "look_at": [0.0, 0.05, 0.0], "roll_deg": 0.0, "fov_deg": 53.1 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "follow_behind",
+    "name": "Over-Shoulder Follow",
+    "category": "handheld_rig",
+    "description": "Forward steadicam pursuit tracking subject from behind",
+    "preview_media": "previews/follow_behind.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_follow_behind_v1",
+      "filename": "wan_cam_follow_behind_v1.safetensors",
+      "trigger_phrase": "walking from behind",
+      "default_strength": 0.85,
+      "min_strength": 0.35,
+      "max_strength": 1.3
+    },
+    "prompt_directives": {
+      "prefix": "steadicam over-the-shoulder pursuit moving steadily forward behind the walking subject",
+      "suffix": "gimbal-stabilized stride cadence, progressive corridor depth, natural background flow"
+    },
+    "defaults": {
+      "speed_curve": "linear",
+      "lens_mm": 35,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "steadicam_follow",
+      "delta_z": -2.0,
+      "lateral_offset_x": 0.35,
+      "height_offset_y": 0.15,
+      "easing": "linear",
+      "keyframes": [
+        { "t": 0.0, "position": [0.35, 0.15, 3.0], "look_at": [0.0, 0.0, 1.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.5, "position": [0.35, 0.15, 2.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 1.0, "position": [0.35, 0.15, 1.0], "look_at": [0.0, 0.0, -1.0], "roll_deg": 0.0, "fov_deg": 37.8 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "whip_pan_right",
+    "name": "Whip Pan Right",
+    "category": "stylized_lens",
+    "description": "High-velocity horizontal swish blur transition",
+    "preview_media": "previews/whip_pan_right.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_whip_pan_right_v1",
+      "filename": "wan_cam_whip_pan_right_v1.safetensors",
+      "trigger_phrase": "panorama",
+      "default_strength": 1.15,
+      "min_strength": 0.5,
+      "max_strength": 1.5
+    },
+    "prompt_directives": {
+      "prefix": "explosive high-velocity whip pan snapping rapidly to the right with pronounced horizontal motion streak blur",
+      "suffix": "crisp swish-pan directional streaks, sudden hard stop landing on frame"
+    },
+    "defaults": {
+      "speed_curve": "ease_in_out",
+      "lens_mm": 35,
+      "duration_sec": 3
+    },
+    "trajectory_template": {
+      "type": "whip_pan",
+      "yaw_deg": 110.0,
+      "peak_angular_vel_deg_s": 240.0,
+      "easing": "quintic_in_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 3.0], "look_at": [-1.2, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.5, "position": [0.0, 0.0, 3.0], "look_at": [0.6, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 1.0, "position": [0.0, 0.0, 3.0], "look_at": [3.0, 0.0, 1.5], "roll_deg": 0.0, "fov_deg": 37.8 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "dutch_tilt_roll",
+    "name": "Dutch Roll Tilt",
+    "category": "stylized_lens",
+    "description": "Progressive Z-axis horizon roll for dramatic tension",
+    "preview_media": "previews/dutch_tilt_roll.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_dutch_roll_v1",
+      "filename": "wan_cam_dutch_roll_v1.safetensors",
+      "trigger_phrase": "camera rotation effect",
+      "default_strength": 0.95,
+      "min_strength": 0.35,
+      "max_strength": 1.4
+    },
+    "prompt_directives": {
+      "prefix": "dramatic Dutch angle camera rolling progressively along the optical Z-axis into a canted diagonal horizon",
+      "suffix": "controlled gimbal barrel tilt, centered subject focus, heightened psychological tension"
+    },
+    "defaults": {
+      "speed_curve": "ease_in_out",
+      "lens_mm": 35,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "z_axis_roll",
+      "roll_start_deg": 0.0,
+      "roll_end_deg": 24.0,
+      "delta_z": -0.4,
+      "easing": "cubic_in_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.5, "position": [0.0, 0.0, 2.8], "look_at": [0.0, 0.0, 0.0], "roll_deg": 12.0, "fov_deg": 37.8 },
+        { "t": 1.0, "position": [0.0, 0.0, 2.6], "look_at": [0.0, 0.0, 0.0], "roll_deg": 24.0, "fov_deg": 37.8 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "bullet_time_freeze",
+    "name": "Bullet-Time Orbit",
+    "category": "stylized_lens",
+    "description": "Rapid camera orbit while slowing subject motion cues",
+    "preview_media": "previews/bullet_time_freeze.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_bullet_time_v1",
+      "filename": "wan_cam_bullet_time_v1.safetensors",
+      "trigger_phrase": "b4ll3t t1m3 bullet time shot",
+      "default_strength": 1.1,
+      "min_strength": 0.45,
+      "max_strength": 1.5
+    },
+    "prompt_directives": {
+      "prefix": "bullet-time ultra-slow-motion freeze arc sweeping rapidly around a suspended subject mid-action",
+      "suffix": "suspended airborne particles, crisp high-shutter clarity, dramatic curved parallax"
+    },
+    "defaults": {
+      "speed_curve": "linear",
+      "lens_mm": 35,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "frozen_orbit",
+      "orbit_angle_deg": 150.0,
+      "orbit_radius": 2.4,
+      "time_scale": 0.1,
+      "easing": "linear",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.1, 2.4], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 0.5, "position": [-2.32, 0.1, 0.62], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 },
+        { "t": 1.0, "position": [-1.2, 0.1, -2.08], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 37.8 }
+      ]
+    }
+  },
+  {
+    "schema_version": "1.0",
+    "id": "rack_focus_push",
+    "name": "Slow Push + Rack Focus",
+    "category": "stylized_lens",
+    "description": "Subtle push-in shifting depth-of-field plane onto subject",
+    "preview_media": "previews/rack_focus_push.mp4",
+    "engine_compat": ["wan22_i2v", "wan21_i2v"],
+    "control_mode": "camera_lora",
+    "lora": {
+      "model_id": "wan_cam_rack_focus_v1",
+      "filename": "wan_cam_rack_focus_v1.safetensors",
+      "trigger_phrase": "dolly in",
+      "default_strength": 0.75,
+      "min_strength": 0.3,
+      "max_strength": 1.2
+    },
+    "prompt_directives": {
+      "prefix": "subtle slow telephoto push-in with smooth optical rack focus pulling shallow depth of field sharply onto the subject",
+      "suffix": "creamy 85mm bokeh transition, gentle forward drift, cinema prime lens rendering"
+    },
+    "defaults": {
+      "speed_curve": "ease_in_out",
+      "lens_mm": 85,
+      "duration_sec": 5
+    },
+    "trajectory_template": {
+      "type": "rack_focus_push",
+      "delta_z": -0.45,
+      "focus_start_m": 1.2,
+      "focus_end_m": 3.5,
+      "easing": "cubic_in_out",
+      "keyframes": [
+        { "t": 0.0, "position": [0.0, 0.0, 3.2], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 16.1 },
+        { "t": 0.5, "position": [0.0, 0.0, 2.98], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 16.1 },
+        { "t": 1.0, "position": [0.0, 0.0, 2.75], "look_at": [0.0, 0.0, 0.0], "roll_deg": 0.0, "fov_deg": 16.1 }
+      ]
+    }
+  }
+]

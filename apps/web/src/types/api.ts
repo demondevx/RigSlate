@@ -1,0 +1,547 @@
+export type AspectRatio = "16:9" | "9:16" | "1:1" | "2.39:1";
+
+export type AssetKind =
+  | "start_frame"
+  | "character_ref"
+  | "source_video"
+  | "rendered_take"
+  | "timeline_export";
+
+export type TakeStatus =
+  | "queued"
+  | "preparing"
+  | "running"
+  | "postprocessing"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type SpeedCurve = "linear" | "ease_in" | "ease_out" | "ease_in_out";
+
+export type QualityMode = "fast_draft" | "standard" | "high";
+
+export type HardwareTierId =
+  | "tier_low_8g"
+  | "tier_mid_12g"
+  | "tier_std_16g"
+  | "tier_pro_24g";
+
+export type PresetCategory =
+  | "push_pull"
+  | "dolly_track"
+  | "orbit_arc"
+  | "crane_aerial"
+  | "handheld_rig"
+  | "stylized_lens";
+
+export type PresetReadiness = "ready" | "missing_lora" | "missing_base_model";
+
+export type EngineBackend =
+  | "wan22_i2v"
+  | "wan21_i2v"
+  | "ltx_i2v"
+  | "uni3c_3dcam"
+  | "recammaster_v2v";
+
+export type LensMm = 24 | 35 | 50 | 85;
+
+export type DurationSec = 3 | 5;
+
+export type InterpolateFps = 0 | 24 | 48 | 60;
+
+export type PresetControlMode = "camera_lora" | "uni3c" | "recammaster";
+
+export type StartFrameModelPreference =
+  | "auto"
+  | "realvisxl_v5"
+  | "flux1_schnell"
+  | "sdxl_turbo";
+
+export type VisualStyle =
+  | "live_action_realism"
+  | "anime_2d"
+  | "cgi_3d"
+  | "cartoon_stylized"
+  | "custom_raw";
+
+export type AudioMode = "off" | "mmaudio" | "ltx_native";
+
+export type AudioCrossfadeMs = 0 | 150 | 300;
+
+export interface ShotParams {
+  motion_intensity: number;
+  speed_curve: SpeedCurve;
+  lens_mm: LensMm;
+  duration_sec: DurationSec;
+  quality_mode: QualityMode;
+  aspect_ratio: AspectRatio;
+  fps: number;
+  seed: number | null;
+  engine_backend: EngineBackend;
+  visual_style?: VisualStyle;
+  subtle_film_grain?: boolean;
+  audio_mode?: AudioMode;
+  audio_prompt?: string;
+  audio_negative_prompt?: string;
+  audio_steps?: number;
+  audio_cfg?: number;
+  auto_extend_count?: number;
+  enable_audio: boolean;
+  upscale_2x: boolean;
+  interpolate_fps: InterpolateFps;
+  crop_box: Record<string, number> | null;
+  camera_trajectory: Array<Record<string, unknown>> | null;
+  source_video_asset_id: string | null;
+  character_ref_asset_ids: string[];
+  simulate_oom: boolean;
+}
+
+export interface ProjectCreate {
+  name: string;
+  default_aspect_ratio?: AspectRatio;
+  default_fps?: number;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  slug: string;
+  root_dir: string;
+  default_aspect_ratio: AspectRatio;
+  default_fps: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Asset {
+  id: string;
+  project_id: string;
+  kind: AssetKind;
+  rel_path: string;
+  sha256: string;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+  fps: number | null;
+  file_size_bytes: number;
+  media_url: string;
+  created_at: string;
+}
+
+export interface ShotCreate {
+  title: string;
+  start_frame_asset_id?: string | null;
+  prompt?: string;
+  negative_prompt?: string;
+  preset_id?: string;
+  params?: Partial<ShotParams>;
+}
+
+export interface ShotUpdate {
+  title?: string | null;
+  sort_order?: number | null;
+  start_frame_asset_id?: string | null;
+  hero_take_id?: string | null;
+  prompt?: string | null;
+  negative_prompt?: string | null;
+  preset_id?: string | null;
+  params?: Partial<ShotParams> | null;
+}
+
+export interface Shot {
+  id: string;
+  project_id: string;
+  title: string;
+  sort_order: number;
+  start_frame_asset_id: string | null;
+  hero_take_id: string | null;
+  parent_shot_id?: string | null;
+  parent_take_id?: string | null;
+  prompt: string;
+  negative_prompt: string;
+  preset_id: string;
+  params: ShotParams;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RenderRequest {
+  seed?: number | null;
+  tier_override?: HardwareTierId | null;
+  params_override?: Partial<ShotParams> | null;
+  auto_extend_count?: number | null;
+}
+
+export interface Take {
+  id: string;
+  shot_id: string;
+  project_id: string;
+  asset_id: string | null;
+  media_url: string | null;
+  thumbnail_rel_path: string | null;
+  thumbnail_url: string | null;
+  status: TakeStatus;
+  tier_profile: HardwareTierId;
+  engine_id: string;
+  seed: number;
+  workflow_hash: string;
+  resolved_params: Record<string, unknown>;
+  error_code: string | null;
+  error_message: string | null;
+  suggested_fallback: Record<string, unknown> | null;
+  peak_vram_mb: number | null;
+  render_duration_ms: number | null;
+  has_audio?: boolean;
+  audio_mean_volume_db?: number | null;
+  chain_group_id?: string | null;
+  chain_index?: number;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface TakeExtendRequest {
+  title?: string | null;
+  prompt?: string | null;
+  negative_prompt?: string | null;
+  preset_id?: string | null;
+  audio_mode?: AudioMode | null;
+  audio_prompt?: string | null;
+  params_override?: Partial<ShotParams> | null;
+  auto_render?: boolean;
+  auto_extend_count?: number;
+  seed?: number | null;
+}
+
+export interface TakeExtendResponse {
+  source_take_id: string;
+  extracted_frame_asset: Asset;
+  shot: Shot;
+  queued_take: Take | null;
+}
+
+export interface BatchRenderRequest {
+  shot_ids?: string[] | null;
+  only_missing_hero?: boolean;
+  skip_active?: boolean;
+  tier_override?: HardwareTierId | null;
+}
+
+export interface BatchRenderSkippedShot {
+  shot_id: string;
+  title: string;
+  reason: string;
+}
+
+export interface BatchRenderResponse {
+  project_id: string;
+  queued_count: number;
+  skipped_count: number;
+  queued_takes: Take[];
+  skipped_shots: BatchRenderSkippedShot[];
+}
+
+export interface QueueState {
+  active: Take | null;
+  pending: Take[];
+}
+
+export interface HardwareStatus {
+  gpu_name: string;
+  vram_total_mb: number;
+  vram_free_mb: number;
+  effective_vram_mb: number;
+  ram_total_gb: number;
+  disk_free_gb: number;
+  platform: string;
+  detected_tier: HardwareTierId;
+  active_tier: HardwareTierId;
+  tier_overridden: boolean;
+  ffmpeg_available: boolean;
+  ffprobe_available: boolean;
+}
+
+export interface EngineStatus {
+  engine_id: string;
+  connected: boolean;
+  url: string;
+  managed: boolean;
+  vram_used_mb: number;
+  vram_total_mb: number;
+  missing_nodes: string[];
+}
+
+export interface SystemStatus {
+  version: string;
+  engine: EngineStatus;
+  hardware: HardwareStatus;
+  projects_root: string;
+  models_dir: string;
+  setup_completed: boolean;
+}
+
+export interface SettingsUpdate {
+  projects_root?: string | null;
+  models_dir?: string | null;
+  engine_url?: string | null;
+  hardware_tier_override?: HardwareTierId | null;
+  clear_tier_override?: boolean;
+  setup_completed?: boolean | null;
+}
+
+export interface PresetLoraSpec {
+  model_id: string | null;
+  filename: string | null;
+  download_url: string | null;
+  sha256: string | null;
+  default_strength: number;
+  min_strength: number;
+  max_strength: number;
+  trigger_phrase?: string;
+}
+
+export interface PresetPromptDirectives {
+  prefix: string;
+  suffix: string;
+}
+
+export interface PresetDefaults {
+  speed_curve: SpeedCurve;
+  lens_mm: LensMm;
+  duration_sec: DurationSec;
+}
+
+export interface CameraPreset {
+  schema_version: string;
+  id: string;
+  name: string;
+  category: PresetCategory;
+  description: string;
+  preview_media: string;
+  engine_compat: string[];
+  control_mode: PresetControlMode;
+  lora: PresetLoraSpec;
+  prompt_directives: PresetPromptDirectives;
+  defaults: PresetDefaults;
+  trajectory_template: Record<string, unknown>;
+  readiness: PresetReadiness;
+  is_custom: boolean;
+  author: string | null;
+  license: string;
+}
+
+export interface CameraKeyframe {
+  id: string;
+  t: number;
+  position: [number, number, number];
+  rotation_deg: [number, number, number];
+  fov_deg: number;
+}
+
+export interface CameraExtrinsicFrame {
+  frame: number;
+  t: number;
+  position: [number, number, number];
+  rotation_deg: [number, number, number];
+  fov_deg: number;
+  extrinsic_4x4: [
+    [number, number, number, number],
+    [number, number, number, number],
+    [number, number, number, number],
+    [number, number, number, number],
+  ];
+}
+
+export interface CustomPresetLoraImport {
+  filename: string;
+  download_url?: string | null;
+  sha256?: string | null;
+  default_strength: number;
+  min_strength: number;
+  max_strength: number;
+  trigger_phrase?: string;
+}
+
+export interface CustomPresetImportRequest {
+  schema_version?: string;
+  id: string;
+  name: string;
+  author?: string | null;
+  license?: string;
+  category: PresetCategory;
+  description?: string;
+  engine_compat: EngineBackend[];
+  control_mode: "camera_lora" | "uni3c" | "recammaster";
+  lora: CustomPresetLoraImport;
+  prompt_directives: { prefix: string; suffix: string };
+  defaults: { speed_curve: SpeedCurve; lens_mm: LensMm; duration_sec: DurationSec };
+  trajectory_template?: Record<string, unknown>;
+}
+
+export interface StartFrameGenerateRequest {
+  prompt: string;
+  negative_prompt?: string;
+  aspect_ratio?: AspectRatio;
+  seed?: number | null;
+  character_ref_asset_ids?: string[];
+  identity_weight?: number;
+  model_preference?: StartFrameModelPreference;
+  visual_style?: VisualStyle;
+  subtle_film_grain?: boolean;
+  tier_override?: HardwareTierId | null;
+  shot_id?: string | null;
+  simulate_oom?: boolean;
+}
+
+export interface StartFrameGenerateResponse {
+  asset: Asset;
+  shot_id: string | null;
+  model_used: string;
+  tier_profile: HardwareTierId;
+  seed: number;
+  workflow_hash: string;
+  character_ref_count: number;
+  evicted_previous_models: boolean;
+  visual_style?: VisualStyle;
+  subtle_film_grain?: boolean;
+}
+
+export interface TimelineClipInput {
+  shot_id: string;
+  take_id: string;
+  trim_in_ms: number;
+  trim_out_ms?: number | null;
+}
+
+export interface TimelineExportRequest {
+  clips: TimelineClipInput[];
+  title?: string;
+  fps?: number;
+  include_audio_track?: boolean;
+  preserve_clip_audio?: boolean;
+  audio_crossfade_ms?: AudioCrossfadeMs;
+  normalize_loudness?: boolean;
+}
+
+export interface TimelineExportResponse {
+  asset: Asset;
+  clip_count: number;
+  total_duration_ms: number;
+  width: number;
+  height: number;
+  fps: number;
+  has_audio: boolean;
+  audio_crossfade_ms?: number;
+  audio_mean_volume_db?: number | null;
+  audible_clip_count?: number;
+  av_sync_delta_ms?: number | null;
+  loudness_normalized?: boolean;
+  download_url: string;
+}
+
+export interface TimelineShotSummary {
+  shot: Shot;
+  hero_take: Take | null;
+  completed_takes: Take[];
+  start_frame_url: string | null;
+}
+
+export interface TimelineState {
+  project_id: string;
+  default_aspect_ratio: AspectRatio;
+  default_fps: number;
+  shots: TimelineShotSummary[];
+  exports: Asset[];
+}
+
+export interface ApiErrorPayload {
+  error_code: string;
+  message: string;
+  primary_action: string;
+  suggested_fallback?: Record<string, unknown>;
+  diagnostic_detail?: string;
+}
+
+export interface WsJobStateChangedPayload {
+  take_id: string;
+  shot_id?: string;
+  project_id?: string;
+  status: TakeStatus;
+  error_code?: string | null;
+  error_message?: string | null;
+  primary_action?: string | null;
+  suggested_fallback?: Record<string, unknown> | null;
+  has_audio?: boolean;
+  audio_mean_volume_db?: number | null;
+}
+
+export interface WsShotCreatedPayload {
+  project_id: string;
+  shot_id: string;
+  parent_shot_id?: string | null;
+  parent_take_id?: string | null;
+  sort_order?: number;
+}
+
+export interface WsJobProgressPayload {
+  take_id: string;
+  shot_id?: string;
+  stage: string;
+  step: number;
+  total_steps: number;
+  eta_sec: number;
+}
+
+export interface WsJobPreviewPayload {
+  take_id: string;
+  format: "jpeg_base64";
+  data: string;
+}
+
+export interface WsDownloadProgressPayload {
+  model_id: string;
+  bytes_done: number;
+  bytes_total: number;
+  speed_bps: number;
+  status: string;
+}
+
+export interface WsEngineHealthPayload {
+  connected: boolean;
+  vram_used_mb: number;
+  vram_total_mb: number;
+}
+
+export type WsEventEnvelope =
+  | {
+      type: "job.state_changed";
+      payload: WsJobStateChangedPayload;
+      timestamp?: string;
+    }
+  | {
+      type: "job.progress";
+      payload: WsJobProgressPayload;
+      timestamp?: string;
+    }
+  | {
+      type: "job.preview";
+      payload: WsJobPreviewPayload;
+      timestamp?: string;
+    }
+  | {
+      type: "download.progress";
+      payload: WsDownloadProgressPayload;
+      timestamp?: string;
+    }
+  | {
+      type: "engine.health";
+      payload: WsEngineHealthPayload;
+      timestamp?: string;
+    }
+  | {
+      type: "shot.created";
+      payload: WsShotCreatedPayload;
+      timestamp?: string;
+    };
+
+export type WsEventType = WsEventEnvelope["type"];

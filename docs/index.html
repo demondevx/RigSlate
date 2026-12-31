@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RigSlate | Open-Source Local AI Cinema Camera and Synchronized Audio Studio</title>
+  <meta name="description" content="RigSlate is a free, MIT-licensed, self-hosted local AI video and cinematography studio. Run Wan 2.2 Dual-Expert MoE 720p, Official LTX-2.3 2-Stage HD Native Audio+Video, 24 camera presets, 3D Uni3C paths, 5 visual styles, and 24 fps MMAudio Foley on 8 GB to 24 GB+ GPUs with zero API keys.">
+  <meta name="keywords" content="RigSlate, local AI video generator, open source AI cinematography, Wan 2.2 Dual Expert MoE, LTX-2.3 native audio video, MMAudio video to audio, camera motion LoRA, ComfyUI studio UI, self-hosted AI video, Uni3C 3D camera path, ReCamMaster, RealVisXL V5.0, MIT license">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-video-preview:-1, max-snippet:-1">
+  <meta name="theme-color" content="#08090C">
+  <link rel="canonical" href="https://demondevx.github.io/RigSlate/">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="RigSlate">
+  <meta property="og:title" content="RigSlate | Open-Source Local AI Cinema Camera and Synchronized Audio Studio">
+  <meta property="og:description" content="Self-hosted local AI video studio with Wan 2.2 Dual-Expert MoE 720p, LTX-2.3 2-Stage HD Native AV, 24 camera presets, 5 visual styles, and 24 fps MMAudio sound on 8 GB to 24 GB+ VRAM.">
+  <meta property="og:url" content="https://demondevx.github.io/RigSlate/">
+  <meta property="og:image" content="https://demondevx.github.io/RigSlate/media/og-preview.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="RigSlate local AI cinema camera studio showing live-action, 2D anime, and dark-room workstation previews">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="RigSlate | Open-Source Local AI Cinema Camera Studio">
+  <meta name="twitter:description" content="Wan 2.2 Dual-Expert MoE 720p, LTX-2.3 2-Stage HD Native Audio+Video, 24 camera presets, 5 visual styles, and 24 fps MMAudio Foley locally with zero API keys.">
+  <meta name="twitter:image" content="https://demondevx.github.io/RigSlate/media/og-preview.png">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "RigSlate",
+        "applicationCategory": "MultimediaApplication",
+        "applicationSubCategory": "AI Video Synthesis and Cinematography Studio",
+        "operatingSystem": "Windows, Linux, macOS",
+        "softwareVersion": "0.1.0",
+        "license": "https://opensource.org/licenses/MIT",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "url": "https://demondevx.github.io/RigSlate/",
+        "downloadUrl": "https://github.com/demondevx/RigSlate",
+        "codeRepository": "https://github.com/demondevx/RigSlate",
+        "screenshot": [
+          "https://demondevx.github.io/RigSlate/media/studio-desktop.png",
+          "https://demondevx.github.io/RigSlate/media/start-frame-studio.png",
+          "https://demondevx.github.io/RigSlate/media/timeline-audio-sync.png"
+        ],
+        "description": "Self-hosted, local-first AI cinema camera workstation combining Wan 2.2 Dual-Expert MoE 720p, Official LTX-2.3 2-Stage HD Native Audio+Video, 24 camera presets, 3D Uni3C camera trajectories, 5 visual style modes, and 24 fps MMAudio Foley on 8 GB to 24 GB+ GPUs with zero API keys.",
+        "featureList": [
+          "Wan 2.2 Dual-Expert MoE HighNoise + LowNoise at native 1280x720 and GGUF Q5_K_M",
+          "Official LTX-2.3 2-Stage HD 1280x704 Native Joint Audio+Video",
+          "24 built-in camera motion presets with verified LoRA trigger phrases",
+          "5 Visual Style modes including Live-Action Realism with RealVisXL V5.0 and Anime 2D",
+          "Universal 24 fps frame-synced MMAudio Foley and SFX across all video engines",
+          "1-click Extend Shot continuation and -18 LUFS loudness-normalized Rough-Cut Timeline",
+          "57 ungated SHA-256 verified Hugging Face open weights across 8 GB to 24 GB+ VRAM tiers"
+        ]
+      },
+      {
+        "@type": "VideoObject",
+        "name": "RigSlate Live-Action 720p Wan 2.2 Dual-Expert MoE Dolly Push-In with MMAudio",
+        "description": "RealVisXL V5.0 natural-light 35mm start frame animated with Wan 2.2 Dual-Expert MoE 720p, Dolly Push-In camera LoRA, and 24 fps MMAudio coastal ambience (0.5 ms A/V sync).",
+        "thumbnailUrl": "https://demondevx.github.io/RigSlate/media/og-preview.png",
+        "contentUrl": "https://demondevx.github.io/RigSlate/media/live_action_wan22_dual_moe_720p.mp4",
+        "uploadDate": "2026-12-31",
+        "duration": "PT4S"
+      },
+      {
+        "@type": "VideoObject",
+        "name": "RigSlate 2D Anime 720p Visual Style with 24 fps MMAudio Sound",
+        "description": "Cel-shaded 2D anime seaside train rendered at 720p via RigSlate's Anime / 2D visual style and Wan 2.2 Dual-Expert MoE with frame-synced MMAudio rail and sea breeze sound.",
+        "thumbnailUrl": "https://demondevx.github.io/RigSlate/media/studio-mobile.png",
+        "contentUrl": "https://demondevx.github.io/RigSlate/media/stylized_anime_720p_mmaudio.mp4",
+        "uploadDate": "2026-12-31",
+        "duration": "PT4S"
+      },
+      {
+        "@type": "VideoObject",
+        "name": "RigSlate Official LTX-2.3 2-Stage HD 1280x704 Native Joint Audio+Video",
+        "description": "Official LTX-2.3 2-stage distilled pipeline (640x352 to 1280x704 via ManualSigmas, SamplerCustomAdvanced, and LTXVLatentUpsampler) producing clean native joint audio and video.",
+        "thumbnailUrl": "https://demondevx.github.io/RigSlate/media/studio-desktop.png",
+        "contentUrl": "https://demondevx.github.io/RigSlate/media/live_action_ltx23_2stage_hd_av.mp4",
+        "uploadDate": "2026-12-31",
+        "duration": "PT4S"
+      },
+      {
+        "@type": "VideoObject",
+        "name": "RigSlate Rough-Cut Storyboard Loudness-Normalized Crossfade Reel",
+        "description": "Multi-shot rough-cut reel exported by RigSlate's FFmpeg timeline with EBU R128 -18 LUFS loudness normalization and 150 ms smooth audio crossfades.",
+        "thumbnailUrl": "https://demondevx.github.io/RigSlate/media/timeline-audio-sync.png",
+        "contentUrl": "https://demondevx.github.io/RigSlate/media/c4_loudness_crossfade_reel.mp4",
+        "uploadDate": "2026-12-31",
+        "duration": "PT8S"
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Does RigSlate require paid API keys or cloud accounts?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. RigSlate is 100% local-first and runs on 127.0.0.1. All 57 models in its catalog are ungated Hugging Face open weights in safe .safetensors or .gguf formats verified with SHA-256 checksums."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What GPU VRAM is needed to run RigSlate?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "RigSlate automatically profiles your GPU across four tiers: 8 GB (Wan 2.2 TI2V 5B GGUF Q4_K_M at 480p), 12 GB (Wan 2.2 14B Dual-Expert MoE GGUF Q5_K_M at 480p), 16 GB (Wan 2.2 Dual-Expert MoE FP8 at 720p and LTX-2.3 2-Stage HD at 1280x704), and 24 GB+ (full untiled decode plus Uni3C 3D paths and ReCamMaster)."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can RigSlate generate both live-action realism and anime or stylized videos?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. RigSlate includes 5 opt-in Visual Style modes (Live-Action Realism using ungated RealVisXL V5.0 plus optional 35mm film grain, Anime / 2D, 3D Animation / CGI, Cartoon / Stylized, and Custom / Raw with zero hidden filters)."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does RigSlate generate synchronized sound?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "RigSlate supports both universal 24 fps MMAudio 44k v2 Foley and SFX across all video engines (after flushing video VRAM via ComfyUI /free) and official LTX-2.3 2-Stage HD native joint audio+video."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg-void: #08090C;
+      --bg-panel: #111318;
+      --bg-surface: #171A21;
+      --bg-elevated: #20242E;
+      --border: #262B38;
+      --text-primary: #F2F4F8;
+      --text-secondary: #A6B0C2;
+      --text-muted: #848EA3;
+      --accent: #E05A2B;
+      --accent-hover: #EE6C3E;
+      --ready: #3FB97C;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; background: var(--bg-void); color: var(--text-primary); }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.6;
+      background:
+        radial-gradient(900px 420px at 85% -60px, rgba(224, 90, 43, 0.16), transparent 65%),
+        var(--bg-void);
+      color: var(--text-primary);
+    }
+    a { color: #F59E7A; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 0 22px; }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(12px);
+      background: rgba(8, 9, 12, 0.86);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 64px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--text-primary);
+    }
+    .brand:hover { text-decoration: none; }
+    .brand-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 4px rgba(224, 90, 43, 0.22);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 0.92rem;
+    }
+    .nav-links a { color: var(--text-secondary); }
+    .nav-links a:hover { color: var(--text-primary); text-decoration: none; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 0 20px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 0.94rem;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+    }
+    .btn:hover { background: var(--bg-elevated); border-color: #3A4254; text-decoration: none; }
+    .btn-primary {
+      background: linear-gradient(180deg, #E86434, #C24319);
+      border-color: rgba(244, 139, 100, 0.55);
+      color: #FFFFFF;
+    }
+    .btn-primary:hover { background: linear-gradient(180deg, #F07346, #CC4C22); }
+    .btn-sm { min-height: 36px; padding: 0 14px; font-size: 0.85rem; }
+
+    .hero { padding: 64px 0 44px; text-align: center; }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(224, 90, 43, 0.55);
+      background: rgba(224, 90, 43, 0.12);
+      color: #F7B091;
+      font-size: 0.82rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    h1 {
+      margin: 18px auto 16px;
+      max-width: 860px;
+      font-size: clamp(2.1rem, 4.4vw, 3.35rem);
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+    }
+    .hero-sub {
+      margin: 0 auto 28px;
+      max-width: 740px;
+      color: var(--text-secondary);
+      font-size: 1.08rem;
+    }
+    .hero-ctas { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; margin-bottom: 26px; }
+    .stat-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin-top: 28px;
+    }
+    .stat-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      text-align: left;
+    }
+    .stat-card strong { display: block; font-size: 1.25rem; color: var(--text-primary); }
+    .stat-card span { font-size: 0.84rem; color: var(--text-muted); }
+
+    section { padding: 48px 0; border-top: 1px solid rgba(255, 255, 255, 0.05); }
+    h2 { margin: 0 0 10px; font-size: clamp(1.5rem, 2.8vw, 2.05rem); letter-spacing: -0.02em; }
+    .section-lead { margin: 0 0 26px; max-width: 760px; color: var(--text-secondary); }
+
+    .video-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 20px; }
+    .card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .card video, .card img { width: 100%; display: block; background: #040507; aspect-ratio: 16 / 9; object-fit: cover; }
+    .card-body { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+    .card-body h3 { margin: 0; font-size: 1.05rem; }
+    .card-body p { margin: 0; color: var(--text-secondary); font-size: 0.92rem; }
+    .meta-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+    .chip {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      color: #D6DCE8;
+    }
+    .chip-ok { border-color: rgba(63, 185, 124, 0.45); color: #95E4B9; }
+
+    .feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+    .feature-box {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+    .feature-box h3 { margin: 0 0 8px; font-size: 1rem; color: var(--text-primary); }
+    .feature-box p { margin: 0; font-size: 0.9rem; color: var(--text-secondary); }
+
+    .shots-grid { display: grid; grid-template-columns: 1fr; gap: 18px; }
+    .shots-subgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; }
+    .shot-frame {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+    }
+    .shot-frame img { width: 100%; height: auto; display: block; }
+    .shot-frame figcaption { padding: 12px 16px; font-size: 0.88rem; color: var(--text-secondary); border-top: 1px solid var(--border); }
+
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-panel); }
+    table { width: 100%; border-collapse: collapse; min-width: 680px; font-size: 0.9rem; }
+    th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { background: var(--bg-surface); color: var(--text-primary); font-weight: 600; }
+    tr:last-child td { border-bottom: 0; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+      background: var(--bg-surface);
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: #F4C3AE;
+    }
+    pre {
+      margin: 0;
+      padding: 16px 18px;
+      border-radius: 12px;
+      background: #0B0D12;
+      border: 1px solid var(--border);
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.88rem;
+      color: #E8ECF4;
+    }
+    .install-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
+    .install-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .install-card h3 { margin: 0; font-size: 0.98rem; }
+
+    .faq-list { display: grid; gap: 12px; }
+    details {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 18px;
+    }
+    summary { cursor: pointer; font-weight: 600; color: var(--text-primary); }
+    details p { margin: 10px 0 0; color: var(--text-secondary); font-size: 0.93rem; }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 34px 0 46px;
+      color: var(--text-muted);
+      font-size: 0.88rem;
+    }
+    .footer-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav-bar">
+      <a class="brand" href="#top"><span class="brand-dot" aria-hidden="true"></span>RigSlate</a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#showcase">Showcase</a>
+        <a href="#studio-ui">Studio UI</a>
+        <a href="#capabilities">Capabilities</a>
+        <a href="#vram-tiers">VRAM Tiers</a>
+        <a href="#quick-start">Quick Start</a>
+        <a href="#faq">FAQ</a>
+        <a class="btn btn-primary btn-sm" href="https://github.com/demondevx/RigSlate">View on GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero wrap" style="border-top: 0;">
+      <span class="eyebrow">MIT License | Local-First | Zero API Keys</span>
+      <h1>Local-First AI Cinema Camera and Synchronized Audio Studio</h1>
+      <p class="hero-sub">
+        Direct Wan 2.2 Dual-Expert MoE 720p, Official LTX-2.3 2-Stage HD Native Audio+Video, 24 camera motion presets,
+        3D Uni3C camera trajectories, 5 visual styles, and 24 fps MMAudio Foley locally on 127.0.0.1.
+      </p>
+      <div class="hero-ctas">
+        <a class="btn btn-primary" href="#quick-start">Install Locally</a>
+        <a class="btn" href="#showcase">Watch Real GPU Demos (With Sound)</a>
+        <a class="btn" href="https://github.com/demondevx/RigSlate">Star on GitHub</a>
+      </div>
+      <div class="stat-strip">
+        <div class="stat-card"><strong>57 Models</strong><span>100% ungated SHA-256 open weights</span></div>
+        <div class="stat-card"><strong>24 Presets</strong><span>Verified LoRA trigger phrases + 3D paths</span></div>
+        <div class="stat-card"><strong>5 Styles</strong><span>Realism, Anime 2D, CGI 3D, Cartoon, Raw</span></div>
+        <div class="stat-card"><strong>8 to 24 GB+</strong><span>4-tier VRAM matrix + WDDM guard</span></div>
+        <div class="stat-card"><strong>0.5 ms Sync</strong><span>24 fps MMAudio + -18 LUFS timeline</span></div>
+      </div>
+    </section>
+
+    <section id="showcase" class="wrap">
+      <h2>Real GPU Showcase Demos (With Synchronized Sound)</h2>
+      <p class="section-lead">
+        Every clip below was generated locally through RigSlate's compiled ComfyUI workflows and verified ungated weights.
+        Unmute any player to verify synchronized MMAudio Foley, LTX-2.3 native joint audio, and loudness-normalized timeline cuts.
+      </p>
+      <div class="video-grid">
+        <article class="card">
+          <video controls playsinline preload="metadata" poster="media/og-preview.png">
+            <source src="media/live_action_wan22_dual_moe_720p.mp4" type="video/mp4">
+          </video>
+          <div class="card-body">
+            <h3>Live-Action 720p: Wan 2.2 Dual-Expert MoE + Dolly Push-In</h3>
+            <p>RealVisXL V5.0 natural 35mm daylight start frame animated via paired HighNoise + LowNoise experts, verified <code>Push-in camera</code> trigger, and 24 fps MMAudio coastal ambience.</p>
+            <div class="meta-row">
+              <span class="chip">1280x720</span>
+              <span class="chip chip-ok">0.5 ms A/V Sync</span>
+              <span class="chip">-24.6 dB</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="card">
+          <video controls playsinline preload="metadata" poster="media/studio-desktop.png">
+            <source src="media/live_action_ltx23_2stage_hd_av.mp4" type="video/mp4">
+          </video>
+          <div class="card-body">
+            <h3>LTX-2.3 2-Stage HD (1280x704): Official Native Joint AV</h3>
+            <p>Compiled with <code>LTXVPreprocess</code>, official distilled <code>ManualSigmas</code>, <code>SamplerCustomAdvanced</code>, and 2x <code>LTXVLatentUpsampler</code> for sharp HD motion and clean buzz-free native sound.</p>
+            <div class="meta-row">
+              <span class="chip">1280x704 24fps</span>
+              <span class="chip chip-ok">9.67 ms A/V Sync</span>
+              <span class="chip">Clean Native AV</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="card">
+          <video controls playsinline preload="metadata" poster="media/studio-mobile.png">
+            <source src="media/stylized_anime_720p_mmaudio.mp4" type="video/mp4">
+          </video>
+          <div class="card-body">
+            <h3>2D Anime 720p: Visual Style Selector + 24 fps MMAudio</h3>
+            <p>Rendered using the opt-in <code>Anime / 2D</code> visual style (zero hidden anti-anime negative prompt bleed) through Wan 2.2 Dual-Expert MoE with synced commuter train and ocean breeze sound.</p>
+            <div class="meta-row">
+              <span class="chip">1280x720</span>
+              <span class="chip chip-ok">0.5 ms A/V Sync</span>
+              <span class="chip">-20.7 dB</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="card">
+          <video controls playsinline preload="metadata" poster="media/timeline-audio-sync.png">
+            <source src="media/c4_loudness_crossfade_reel.mp4" type="video/mp4">
+          </video>
+          <div class="card-body">
+            <h3>Rough-Cut Storyboard Reel: -18 LUFS + 150 ms Crossfade</h3>
+            <p>Multi-shot sequence stitched by RigSlate's FFmpeg exporter with silence-guarded EBU R128 loudness normalization, smooth audio crossfades, and bounded duration alignment.</p>
+            <div class="meta-row">
+              <span class="chip">1280x720 24fps</span>
+              <span class="chip chip-ok">20.67 ms A/V Sync</span>
+              <span class="chip">-18 LUFS Target</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="studio-ui" class="wrap">
+      <h2>Dark-Room 3-Pane Studio Interface</h2>
+      <p class="section-lead">
+        Built for cinematography workflows: framing guides, interactive A/B take comparison, local start-frame synthesis,
+        3D camera trajectory curves, and rough-cut timeline exports from a single loopback port.
+      </p>
+      <div class="shots-grid">
+        <figure class="shot-frame" style="margin: 0;">
+          <img src="media/studio-desktop.png" alt="RigSlate 3-pane dark-room Studio desktop workspace" loading="lazy">
+          <figcaption><strong>Desktop 3-Pane Workstation:</strong> Shot List &amp; 24 Camera Presets, Center Stage with framing overlays and Take Bin, and Shot Inspector with Visual Style and Film Grain controls.</figcaption>
+        </figure>
+        <div class="shots-subgrid">
+          <figure class="shot-frame" style="margin: 0;">
+            <img src="media/start-frame-studio.png" alt="RigSlate Local Start-Frame Studio modal with 5 visual styles" loading="lazy">
+            <figcaption><strong>Local Start-Frame Studio:</strong> 5 opt-in Visual Styles, ungated RealVisXL V5.0 / FLUX.1-schnell / SDXL Turbo selection, and 1 to 3 PuLID character identity refs.</figcaption>
+          </figure>
+          <figure class="shot-frame" style="margin: 0;">
+            <img src="media/timeline-audio-sync.png" alt="RigSlate Rough-Cut Storyboard Timeline with loudness normalization" loading="lazy">
+            <figcaption><strong>Rough-Cut Storyboard Timeline:</strong> Per-clip trim sliders, batch render queue, -18 LUFS loudness normalization, and smooth 150 ms / 300 ms audio crossfades.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="capabilities" class="wrap">
+      <h2>Core Architecture and Capabilities</h2>
+      <p class="section-lead">
+        Engineered for reliability, reproducibility, and clean MIT vs. GPL-3.0 separation.
+      </p>
+      <div class="feature-grid">
+        <div class="feature-box">
+          <h3>Wan 2.2 Dual-Expert MoE</h3>
+          <p>Splits early camera motion on the High-Noise expert and fine surface detail on the Low-Noise expert with <code>ModelSamplingSD3(shift=5.0)</code> and paired LightX2V LoRAs.</p>
+        </div>
+        <div class="feature-box">
+          <h3>Official LTX-2.3 2-Stage HD</h3>
+          <p>Generates half-res joint audio-video latents, upscales 2x with <code>LTXVLatentUpsampler</code>, and refines at <code>1280x704</code> with official distilled <code>ManualSigmas</code>.</p>
+        </div>
+        <div class="feature-box">
+          <h3>5 Visual Style Modes</h3>
+          <p>Switch cleanly between Live-Action Realism (RealVisXL V5.0 + optional 35mm grain), Anime / 2D, 3D Animation / CGI, Cartoon / Stylized, and zero-filter Custom / Raw.</p>
+        </div>
+        <div class="feature-box">
+          <h3>3-Layer Camera Control</h3>
+          <p>Move from 24 Camera Motion LoRAs with verified trigger phrases to Three.js 6-DoF Uni3C 3D paths and ReCamMaster video-to-video re-filming.</p>
+        </div>
+        <div class="feature-box">
+          <h3>24 fps MMAudio + Extend Shot</h3>
+          <p>Flushes video VRAM via <code>POST /free</code> before synthesizing 24 fps aligned Foley across every engine, and chains shots seamlessly with 1-click Extend Shot.</p>
+        </div>
+        <div class="feature-box">
+          <h3>Ungated &amp; Process-Isolated</h3>
+          <p>All 57 models require zero accounts or API tokens, reject pickle formats, and communicate with GPL-3.0 ComfyUI strictly across loopback HTTP and WebSockets.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="vram-tiers" class="wrap">
+      <h2>4-Tier GPU VRAM Execution Matrix</h2>
+      <p class="section-lead">
+        RigSlate auto-probes your GPU (applying a 0.85 Windows WDDM headroom guard) and configures quantization, CPU text offload, block swapping, and decode-only tiled VAE automatically.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tier Profile</th>
+              <th>Effective VRAM</th>
+              <th>Default Video Backbone</th>
+              <th>Base Resolution</th>
+              <th>Starter Pack</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>tier_low_8g</code></td>
+              <td>8 to 10 GB</td>
+              <td>Wan 2.2 TI2V 5B (GGUF Q4_K_M, 20-block swap)</td>
+              <td><code>832x480</code></td>
+              <td>~10.14 GB</td>
+            </tr>
+            <tr>
+              <td><code>tier_mid_12g</code></td>
+              <td>11 to 15 GB</td>
+              <td>Wan 2.2 14B Dual-Expert MoE (GGUF Q5_K_M, 12-block swap)</td>
+              <td><code>832x480</code></td>
+              <td>~29.21 GB</td>
+            </tr>
+            <tr>
+              <td><code>tier_std_16g</code></td>
+              <td>16 to 20 GB</td>
+              <td>Wan 2.2 14B Dual-Expert MoE (FP8) + LTX-2.3 2-Stage HD</td>
+              <td><code>1280x720</code> / <code>1280x704</code></td>
+              <td>~39.30 GB</td>
+            </tr>
+            <tr>
+              <td><code>tier_pro_24g</code></td>
+              <td>24 GB+</td>
+              <td>Wan 2.2 14B Dual-Expert MoE (FP8) + LTX-2.3 HD + Uni3C</td>
+              <td><code>1280x720</code>+ (optional 2x)</td>
+              <td>~41.37 GB</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="quick-start" class="wrap">
+      <h2>Quick Start on 127.0.0.1:8420</h2>
+      <p class="section-lead">
+        Launch locally in minutes with native installers, NVIDIA Docker Compose, or zero-GPU mock mode.
+      </p>
+      <div class="install-grid">
+        <div class="install-card">
+          <h3>Linux / macOS</h3>
+          <pre>git clone https://github.com/demondevx/RigSlate.git
+cd RigSlate
+bash scripts/install.sh
+python scripts/rigslate.py start</pre>
+        </div>
+        <div class="install-card">
+          <h3>Windows</h3>
+          <pre>git clone https://github.com/demondevx/RigSlate.git
+cd RigSlate
+scripts\install.bat
+python scripts\rigslate.py start</pre>
+        </div>
+        <div class="install-card">
+          <h3>Docker Compose (NVIDIA GPU)</h3>
+          <pre>docker compose -f docker/docker-compose.yml up</pre>
+        </div>
+        <div class="install-card">
+          <h3>Zero-GPU Mock Preview</h3>
+          <pre>docker compose -f docker/docker-compose.yml \
+  --profile mock up server-mock</pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="wrap">
+      <h2>Frequently Asked Questions</h2>
+      <div class="faq-list">
+        <details open>
+          <summary>Does RigSlate require paid API keys, cloud accounts, or gated Hugging Face tokens?</summary>
+          <p>No. Every one of the 57 models in <code>registry/models.json</code> is ungated (<code>requires_auth: false</code>), uses safe <code>.safetensors</code> or <code>.gguf</code> serialization, and verifies exact 64-character SHA-256 digests locally before loading.</p>
+        </details>
+        <details>
+          <summary>Can I create both realistic live-action clips and 2D anime or 3D stylized videos?</summary>
+          <p>Yes. RigSlate never locks you into a single aesthetic. Choose from <code>Live-Action Realism</code> (paired with ungated RealVisXL V5.0 and optional subtle 35mm film grain), <code>Anime / 2D</code>, <code>3D Animation / CGI</code>, <code>Cartoon / Stylized</code>, or <code>Custom / Raw</code> with zero hidden style prompts or negative terms.</p>
+        </details>
+        <details>
+          <summary>How do MMAudio and LTX-2.3 keep audio synchronized without hitting VRAM limits?</summary>
+          <p>For MMAudio, RigSlate flushes video weights via <code>POST /free</code>, smoothly pre-conditions the clip to 24 fps, matches exact probed video duration, and synthesizes frame-aligned Foley on a clean GPU heap. For LTX-2.3, RigSlate runs the official 2-stage <code>ManualSigmas</code> + <code>SamplerCustomAdvanced</code> joint audio-video pipeline.</p>
+        </details>
+        <details>
+          <summary>How does RigSlate maintain MIT licensing alongside ComfyUI?</summary>
+          <p>All RigSlate application code is MIT-licensed and never imports or vendors GPL-3.0 ComfyUI or FFmpeg libraries. External runtimes execute in separate processes or containers over loopback HTTP/WebSocket and CLI subprocess boundaries.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-row">
+      <span>RigSlate v0.1.0 | Released under the MIT License</span>
+      <span>
+        <a href="https://github.com/demondevx/RigSlate">GitHub Repository</a> &middot;
+        <a href="https://github.com/demondevx/RigSlate/blob/main/docs/HARDWARE_TUNING.md">Hardware Tuning</a> &middot;
+        <a href="https://github.com/demondevx/RigSlate/blob/main/docs/CUSTOM_LORAS.md">Custom LoRAs</a> &middot;
+        <a href="https://github.com/demondevx/RigSlate/blob/main/docs/TROUBLESHOOTING.md">Troubleshooting</a> &middot;
+        <a href="https://github.com/demondevx/RigSlate/blob/main/LICENSE">MIT License</a>
+      </span>
+    </div>
+  </footer>
+</body>
+</html>
