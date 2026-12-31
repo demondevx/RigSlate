@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
+  Cpu,
   Download,
   FolderOpen,
   HardDrive,
@@ -541,6 +542,7 @@ export function ModelManagerView({
   const [verifiedByModel, setVerifiedByModel] = useState<Record<string, ModelVerifyResult>>({});
   const [activePackDownloadTier, setActivePackDownloadTier] = useState<HardwareTierId | null>(null);
   const [downloadingAllCameraLoras, setDownloadingAllCameraLoras] = useState(false);
+  const [confirmLowDiskRecommended, setConfirmLowDiskRecommended] = useState(false);
 
   const prevWsStatusesRef = useRef<Record<string, string>>({});
 
@@ -959,6 +961,118 @@ export function ModelManagerView({
           ? "warn"
           : "ready";
 
+  const recommendedPack = useMemo(() => {
+    if (starterPacks.length === 0) {
+      return null;
+    }
+    const targetTier = activeTierId ?? detectedTierId ?? "tier_low_8g";
+    return (
+      starterPacks.find((pack) => pack.tier_id === targetTier) ??
+      starterPacks[0] ??
+      null
+    );
+  }, [activeTierId, detectedTierId, starterPacks]);
+
+  const recommendedPackStats = useMemo(() => {
+    if (!recommendedPack) {
+      return null;
+    }
+    const installedCount =
+      models.length > 0
+        ? recommendedPack.model_ids.reduce((count, id) => {
+            const state = resolvedStateByModel.get(id);
+            return count + (state?.isInstalled ? 1 : 0);
+          }, 0)
+        : recommendedPack.installed_count;
+    const activeDownloads = recommendedPack.model_ids.filter(
+      (id) => resolvedStateByModel.get(id)?.isActiveTransfer === true,
+    ).length;
+    const missingIds = recommendedPack.model_ids.filter((id) => {
+      const state = resolvedStateByModel.get(id);
+      if (state) {
+        return !state.isInstalled && !state.isActiveTransfer;
+      }
+      const model = modelsById.get(id);
+      return model ? !model.installed : true;
+    });
+    const isReady =
+      models.length > 0
+        ? recommendedPack.model_ids.length > 0 &&
+          installedCount === recommendedPack.model_ids.length
+        : recommendedPack.ready;
+    const totalBytes =
+      recommendedPack.total_size_bytes > 0
+        ? recommendedPack.total_size_bytes
+        : recommendedPack.model_ids.reduce(
+            (sum, id) => sum + (modelsById.get(id)?.size_bytes ?? 0),
+            0,
+          );
+    const totalGiB =
+      totalBytes > 0 ? totalBytes / BYTES_PER_GB : recommendedPack.total_size_gb;
+    const remainingBytes =
+      models.length > 0
+        ? recommendedPack.model_ids.reduce((sum, id) => {
+            const state = resolvedStateByModel.get(id);
+            const model = modelsById.get(id);
+            if (state?.isInstalled || !model) {
+              return sum;
+            }
+            return sum + model.size_bytes;
+          }, 0)
+        : recommendedPack.remaining_download_bytes;
+    const remainingGiB = remainingBytes / BYTES_PER_GB;
+    const freeDiskGb =
+      effectiveSystemStatus?.hardware.disk_free_gb ??
+      (diskUsage ? diskUsage.disk_free_bytes / BYTES_PER_GB : null);
+    const diskBelowPackSize =
+      freeDiskGb !== null && !isReady && freeDiskGb < Math.max(remainingGiB, 0.01);
+    const diskBelowRecommended =
+      freeDiskGb !== null &&
+      !isReady &&
+      freeDiskGb < recommendedPack.recommended_free_disk_gb;
+
+    return {
+      installedCount,
+      activeDownloads,
+      missingIds,
+      isReady,
+      totalGiB,
+      remainingBytes,
+      remainingGiB,
+      freeDiskGb,
+      diskBelowPackSize,
+      diskBelowRecommended,
+    };
+  }, [
+    diskUsage,
+    effectiveSystemStatus?.hardware.disk_free_gb,
+    models.length,
+    modelsById,
+    recommendedPack,
+    resolvedStateByModel,
+  ]);
+
+  const recommendedPackTierId = recommendedPack?.tier_id ?? null;
+
+  useEffect(() => {
+    setConfirmLowDiskRecommended(false);
+  }, [recommendedPackTierId]);
+
+  const handleDownloadRecommendedPack = async (bypassDiskWarning = false) => {
+    if (!recommendedPack || !recommendedPackStats) {
+      return;
+    }
+    if (recommendedPackStats.missingIds.length === 0) {
+      return;
+    }
+    if (recommendedPackStats.diskBelowPackSize && !bypassDiskWarning) {
+      setConfirmLowDiskRecommended(true);
+      return;
+    }
+    setConfirmLowDiskRecommended(false);
+    await handleDownloadStarterPack(recommendedPack);
+  };
+
   return (
     <section
       aria-label="Model Manager"
@@ -1057,6 +1171,156 @@ export function ModelManagerView({
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
+        )}
+
+        {/* Recommended Pack for My GPU Action Card */}
+        {recommendedPack && recommendedPackStats && (
+          <section
+            aria-label="Recommended Pack for My GPU"
+            className="relative overflow-hidden rounded-2xl border border-[#E05A2B]/30 bg-[#12141B] p-5"
+          >
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-[#E05A2B] via-[#E05A2B]/70 to-transparent"
+            />
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div className="min-w-0 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Cpu className="h-4 w-4 shrink-0 text-[#E05A2B]" aria-hidden="true" />
+                  <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-[#F2F4F8]">
+                    Recommended Pack for My GPU
+                  </h2>
+                  <span className="font-mono-tabular inline-flex items-center rounded-full border border-[#E05A2B]/30 bg-[#E05A2B]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#F59B7A]">
+                    {TIER_SHORT_LABELS[recommendedPack.tier_id]}
+                  </span>
+                </div>
+
+                <p className="text-xs leading-relaxed text-[#E5E8F0]">
+                  Active tier bundle: {recommendedPack.name} ({recommendedPack.model_ids.length}{" "}
+                  files, {recommendedPackStats.totalGiB.toFixed(2)} GiB total)
+                </p>
+
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono-tabular text-[11px]">
+                  <span className="text-[#949BAE]">
+                    Cached: {recommendedPackStats.installedCount} / {recommendedPack.model_ids.length} files
+                  </span>
+                  {recommendedPackStats.freeDiskGb !== null && (
+                    <span
+                      className={
+                        recommendedPackStats.diskBelowPackSize
+                          ? "text-[#F799A4]"
+                          : recommendedPackStats.diskBelowRecommended
+                            ? "text-[#F0C05E]"
+                            : "text-[#6FD9A1]"
+                      }
+                    >
+                      Disk: {recommendedPackStats.freeDiskGb.toFixed(1)} GiB free (rec.{" "}
+                      {recommendedPack.recommended_free_disk_gb} GiB)
+                    </span>
+                  )}
+                  {!recommendedPackStats.isReady && recommendedPackStats.remainingBytes > 0 && (
+                    <span className="text-[#C7CCD9]">
+                      Remaining: {recommendedPackStats.remainingGiB.toFixed(2)} GiB
+                    </span>
+                  )}
+                </div>
+
+                {recommendedPackStats.diskBelowPackSize &&
+                  recommendedPackStats.freeDiskGb !== null && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2 rounded-xl border border-[#E04F5F]/35 bg-[#201216] px-3 py-2 text-[11px] text-[#F799A4]"
+                    >
+                      <AlertTriangle
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Pre-flight disk check: {recommendedPackStats.freeDiskGb.toFixed(1)} GiB free
+                        is below the {recommendedPackStats.remainingGiB.toFixed(2)} GiB required for
+                        missing pack files. Free disk space or change Models Cache Dir before
+                        downloading.
+                      </span>
+                    </div>
+                  )}
+
+                {!recommendedPackStats.diskBelowPackSize &&
+                  recommendedPackStats.diskBelowRecommended &&
+                  recommendedPackStats.freeDiskGb !== null && (
+                    <div
+                      role="status"
+                      className="flex items-start gap-2 rounded-xl border border-[#E2A93B]/30 bg-[#1E1910] px-3 py-2 text-[11px] text-[#F0C05E]"
+                    >
+                      <HardDrive
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        Disk headroom notice: {recommendedPackStats.freeDiskGb.toFixed(1)} GiB free
+                        is below the recommended {recommendedPack.recommended_free_disk_gb} GiB
+                        workspace buffer.
+                      </span>
+                    </div>
+                  )}
+              </div>
+
+              <div className="flex shrink-0 flex-col gap-2 sm:flex-row sm:items-center">
+                {confirmLowDiskRecommended ? (
+                  <>
+                    <Button
+                      variant="danger"
+                      size="md"
+                      loading={activePackDownloadTier === recommendedPack.tier_id}
+                      onClick={() => {
+                        void handleDownloadRecommendedPack(true);
+                      }}
+                      className="w-full rounded-xl sm:w-auto"
+                    >
+                      Download Anyway
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      onClick={() => setConfirmLowDiskRecommended(false)}
+                      className="w-full rounded-xl border-white/[0.10] bg-white/[0.04] text-[#F2F4F8] sm:w-auto"
+                    >
+                      Cancel
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    variant={recommendedPackStats.isReady ? "secondary" : "primary"}
+                    size="md"
+                    loading={
+                      activePackDownloadTier === recommendedPack.tier_id ||
+                      recommendedPackStats.activeDownloads > 0
+                    }
+                    disabled={
+                      recommendedPackStats.isReady ||
+                      recommendedPackStats.missingIds.length === 0
+                    }
+                    onClick={() => {
+                      void handleDownloadRecommendedPack();
+                    }}
+                    leftIcon={
+                      recommendedPackStats.isReady ? (
+                        <CheckCircle2 className="h-4 w-4 text-[#3FB97C]" aria-hidden="true" />
+                      ) : (
+                        <Download className="h-4 w-4" aria-hidden="true" />
+                      )
+                    }
+                    className="w-full shrink-0 rounded-xl text-center leading-snug sm:w-auto"
+                  >
+                    {recommendedPackStats.isReady
+                      ? "Recommended Pack Ready"
+                      : recommendedPackStats.activeDownloads > 0
+                        ? `Downloading (${recommendedPackStats.activeDownloads})...`
+                        : "Download Recommended Pack for My GPU"}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </section>
         )}
 
         {/* Unified Disk Usage Telemetry & Custom Storage Paths Surface */}

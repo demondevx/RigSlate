@@ -2,12 +2,17 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Cloud,
   Cpu,
   Download,
   Film,
   FolderOpen,
   HardDrive,
   Package,
+  Plug,
+  Server,
   X,
 } from "lucide-react";
 import {
@@ -21,6 +26,7 @@ import {
 import {
   RigSlateApiError,
   getSystemStatus,
+  testEngineConnection,
   updateSystemSettings,
 } from "../../api/client";
 import {
@@ -29,7 +35,13 @@ import {
   listModels,
   listStarterPacks,
 } from "../../api/modelsClient";
-import type { HardwareTierId, SettingsUpdate, SystemStatus } from "../../types/api";
+import type {
+  HardwareTierId,
+  RemoteEngineTestRequest,
+  RemoteEngineTestResult,
+  SettingsUpdate,
+  SystemStatus,
+} from "../../types/api";
 import { Button } from "../ui/Button";
 import { ErrorBanner } from "../ui/ErrorBanner";
 
@@ -58,6 +70,10 @@ interface UiErrorState {
   diagnosticDetails?: string | Record<string, unknown>;
 }
 
+type SetupEngineMode = "local" | "remote" | "mock";
+
+const DEFAULT_LOCAL_ENGINE_URL = "http://127.0.0.1:8188";
+const MINIMUM_LOCAL_VRAM_MB = 8192;
 const BYTES_PER_MIB = 1024 * 1024;
 const BYTES_PER_GIB = 1024 * 1024 * 1024;
 
@@ -138,6 +154,60 @@ function validateStoragePath(raw: string, label: string): string | null {
   return null;
 }
 
+function isLoopbackEngineUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function validateEngineUrlInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return "Engine URL cannot be empty.";
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "Engine URL must start with http:// or https://.";
+    }
+    if (!parsed.hostname) {
+      return "Engine URL must include a valid host.";
+    }
+    return null;
+  } catch {
+    return "Enter a valid engine URL starting with http:// or https://.";
+  }
+}
+
+function deriveInitialEngineMode(status: SystemStatus): SetupEngineMode {
+  if (status.engine.engine_id === "mock") {
+    return "mock";
+  }
+  if (status.engine.allow_lan_engine || !isLoopbackEngineUrl(status.engine.url)) {
+    return "remote";
+  }
+  return "local";
+}
+
+function checkBelowMinimumVram(status: SystemStatus | null): boolean {
+  if (!status) {
+    return false;
+  }
+  const { hardware } = status;
+  return Boolean(
+    hardware.below_minimum_vram ||
+      (hardware.vram_total_mb > 0 && hardware.vram_total_mb < MINIMUM_LOCAL_VRAM_MB),
+  );
+}
+
 function normalizeError(error: unknown): UiErrorState {
   if (error instanceof RigSlateApiError) {
     return {
@@ -176,12 +246,26 @@ export function SetupWizardModal({
   const queryClient = useQueryClient();
   const titleId = useId();
   const descriptionId = useId();
+  const remotePanelId = useId();
+  const remoteUrlId = useId();
+  const allowLanCheckboxId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const remoteSectionRef = useRef<HTMLElement | null>(null);
+  const remoteUrlInputRef = useRef<HTMLInputElement | null>(null);
   const initializedForOpenRef = useRef(false);
 
   const [selectedTier, setSelectedTier] = useState<HardwareTierId>("tier_mid_12g");
   const [projectsRoot, setProjectsRoot] = useState("");
   const [modelsDir, setModelsDir] = useState("");
+  const [engineMode, setEngineMode] = useState<SetupEngineMode>("local");
+  const [engineUrl, setEngineUrl] = useState(DEFAULT_LOCAL_ENGINE_URL);
+  const [allowLanEngine, setAllowLanEngine] = useState(false);
+  const [remoteSectionExpanded, setRemoteSectionExpanded] = useState(false);
+  const [engineSettingsEdited, setEngineSettingsEdited] = useState(false);
+  const [connectionTestResult, setConnectionTestResult] =
+    useState<RemoteEngineTestResult | null>(null);
+  const [connectionTestError, setConnectionTestError] = useState<string | null>(null);
+  const [confirmLowDiskDownload, setConfirmLowDiskDownload] = useState(false);
   const [bannerError, setBannerError] = useState<UiErrorState | null>(null);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
   const [downloadingPack, setDownloadingPack] = useState(false);
@@ -212,13 +296,34 @@ export function SetupWizardModal({
       initializedForOpenRef.current = false;
       setBannerError(null);
       setDownloadNotice(null);
+      setConnectionTestResult(null);
+      setConnectionTestError(null);
+      setConfirmLowDiskDownload(false);
+      setEngineSettingsEdited(false);
       return;
     }
 
     if (effectiveSystemStatus && !initializedForOpenRef.current) {
+      const initialMode = deriveInitialEngineMode(effectiveSystemStatus);
+      const belowMin = checkBelowMinimumVram(effectiveSystemStatus);
       setSelectedTier(effectiveSystemStatus.hardware.active_tier);
       setProjectsRoot(effectiveSystemStatus.projects_root);
       setModelsDir(effectiveSystemStatus.models_dir);
+      setEngineMode(initialMode);
+      setEngineUrl(effectiveSystemStatus.engine.url || DEFAULT_LOCAL_ENGINE_URL);
+      setAllowLanEngine(
+        Boolean(effectiveSystemStatus.engine.allow_lan_engine) ||
+          initialMode === "remote",
+      );
+      setRemoteSectionExpanded(
+        belowMin ||
+          Boolean(effectiveSystemStatus.engine.allow_lan_engine) ||
+          initialMode === "remote",
+      );
+      setEngineSettingsEdited(false);
+      setConnectionTestResult(null);
+      setConnectionTestError(null);
+      setConfirmLowDiskDownload(false);
       initializedForOpenRef.current = true;
     }
   }, [open, effectiveSystemStatus]);
@@ -253,6 +358,18 @@ export function SetupWizardModal({
     }));
   }, [selectedPack, modelsById]);
 
+  const testConnectionMutation = useMutation({
+    mutationFn: (payload: RemoteEngineTestRequest) => testEngineConnection(payload),
+    onSuccess: (result) => {
+      setConnectionTestError(null);
+      setConnectionTestResult(result);
+    },
+    onError: (error) => {
+      setConnectionTestResult(null);
+      setConnectionTestError(normalizeError(error).message);
+    },
+  });
+
   const saveSettingsMutation = useMutation({
     mutationFn: (payload: SettingsUpdate) => updateSystemSettings(payload),
     onSuccess: (updatedStatus) => {
@@ -273,6 +390,7 @@ export function SetupWizardModal({
   }
 
   const hardware = effectiveSystemStatus?.hardware ?? null;
+  const isBelowMinimumVram = checkBelowMinimumVram(effectiveSystemStatus);
   const detectedTier: HardwareTierId = hardware?.detected_tier ?? "tier_low_8g";
   const detectedTierMeta = TIER_META_BY_ID[detectedTier];
   const selectedTierMeta = TIER_META_BY_ID[selectedTier];
@@ -284,13 +402,27 @@ export function SetupWizardModal({
     hardware.vram_total_mb > 0 &&
     hardware.effective_vram_mb < hardware.vram_total_mb;
 
-  const packTotalGiB = selectedPack
-    ? (selectedPack.total_size_bytes / BYTES_PER_GIB).toFixed(2)
+  const packTotalGiBNum = selectedPack
+    ? selectedPack.total_size_bytes > 0
+      ? selectedPack.total_size_bytes / BYTES_PER_GIB
+      : selectedPack.total_size_gb
     : null;
+  const packTotalGiB = packTotalGiBNum !== null ? packTotalGiBNum.toFixed(2) : null;
+  const diskBelowPackSize =
+    hardware !== null &&
+    packTotalGiBNum !== null &&
+    hardware.disk_free_gb < packTotalGiBNum;
   const diskBelowRecommended =
     hardware !== null &&
     selectedPack !== null &&
     hardware.disk_free_gb < selectedPack.recommended_free_disk_gb;
+
+  const belowMinimumWarningCopy =
+    hardware?.minimum_vram_warning && hardware.minimum_vram_warning.trim().length > 0
+      ? hardware.minimum_vram_warning
+      : hardware && hardware.vram_total_mb > 0
+        ? `Local video rendering requires at least 8 GB VRAM. Detected ${hardware.gpu_name} (${formatVramGbFromMb(hardware.vram_total_mb)} GB) may run slowly or hit CUDA_OOM locally. Switch to Mock Preview Mode or connect a Remote / Colab GPU.`
+        : "Local video rendering requires at least 8 GB VRAM. No 8 GB+ local CUDA GPU was detected. Switch to Mock Preview Mode or connect a Remote / Colab GPU.";
 
   const missingPackModelIds = selectedPack
     ? selectedPack.model_ids.filter((id) => {
@@ -306,6 +438,17 @@ export function SetupWizardModal({
         );
       })
     : [];
+
+  const activePackDownloadCount = selectedPack
+    ? selectedPack.model_ids.filter((id) => {
+        const model = modelsById.get(id);
+        return (
+          model?.status === "queued" ||
+          model?.status === "downloading" ||
+          model?.status === "verifying"
+        );
+      }).length
+    : 0;
 
   const buildValidatedPaths = (): { projectsRoot: string; modelsDir: string } | null => {
     const projectsErr = validateStoragePath(projectsRoot, "Projects Directory");
@@ -332,6 +475,114 @@ export function SetupWizardModal({
     };
   };
 
+  const handleSelectEngineMode = (nextMode: SetupEngineMode) => {
+    setEngineMode(nextMode);
+    setEngineSettingsEdited(true);
+    setConnectionTestResult(null);
+    setConnectionTestError(null);
+    if (nextMode === "remote") {
+      setAllowLanEngine(true);
+      setRemoteSectionExpanded(true);
+    } else if (nextMode === "local") {
+      setAllowLanEngine(false);
+      if (!isLoopbackEngineUrl(engineUrl)) {
+        setEngineUrl(DEFAULT_LOCAL_ENGINE_URL);
+      }
+    } else {
+      setAllowLanEngine(false);
+    }
+  };
+
+  const handleFocusRemoteGpuSection = () => {
+    setRemoteSectionExpanded(true);
+    setEngineMode("remote");
+    setAllowLanEngine(true);
+    setEngineSettingsEdited(true);
+    requestAnimationFrame(() => {
+      remoteSectionRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+      remoteUrlInputRef.current?.focus();
+    });
+  };
+
+  const handleSwitchToMockPreview = () => {
+    setBannerError(null);
+    const payload: SettingsUpdate = {
+      managed_engine: false,
+      allow_lan_engine: false,
+      setup_completed: true,
+    };
+    const trimmedProjects = projectsRoot.trim();
+    const trimmedModels = modelsDir.trim();
+    if (
+      trimmedProjects.length > 0 &&
+      validateStoragePath(trimmedProjects, "Projects Directory") === null
+    ) {
+      payload.projects_root = trimmedProjects;
+    }
+    if (
+      trimmedModels.length > 0 &&
+      validateStoragePath(trimmedModels, "Model Cache Directory") === null
+    ) {
+      payload.models_dir = trimmedModels;
+    }
+    saveSettingsMutation.mutate(payload);
+  };
+
+  const handleTestRemoteConnection = () => {
+    setConnectionTestError(null);
+    const urlError = validateEngineUrlInput(engineUrl);
+    if (urlError) {
+      setConnectionTestResult(null);
+      setConnectionTestError(urlError);
+      return;
+    }
+    const trimmedUrl = engineUrl.trim();
+    const requiresLan = !isLoopbackEngineUrl(trimmedUrl);
+    const effectiveAllowLan = allowLanEngine || requiresLan;
+    if (requiresLan && !allowLanEngine) {
+      setAllowLanEngine(true);
+    }
+    testConnectionMutation.mutate({
+      engine_url: trimmedUrl,
+      allow_lan_engine: effectiveAllowLan,
+    });
+  };
+
+  const handleSaveAndConnectRemote = () => {
+    setBannerError(null);
+    const paths = buildValidatedPaths();
+    if (!paths) {
+      return;
+    }
+    const urlError = validateEngineUrlInput(engineUrl);
+    if (urlError) {
+      setConnectionTestError(urlError);
+      setBannerError({
+        errorCode: "INVALID_ENGINE_URL",
+        message: urlError,
+        primaryAction: "Check Engine URL",
+      });
+      return;
+    }
+    const trimmedUrl = engineUrl.trim();
+    const payload: SettingsUpdate = {
+      projects_root: paths.projectsRoot,
+      models_dir: paths.modelsDir,
+      engine_url: trimmedUrl,
+      allow_lan_engine: true,
+      managed_engine: false,
+      hardware_tier_override: isOverridingTier ? selectedTier : null,
+      setup_completed: true,
+    };
+    if (!isOverridingTier) {
+      payload.clear_tier_override = true;
+    }
+    saveSettingsMutation.mutate(payload);
+  };
+
   const handleSaveAndOpen = () => {
     setBannerError(null);
     const paths = buildValidatedPaths();
@@ -349,13 +600,53 @@ export function SetupWizardModal({
       payload.clear_tier_override = true;
     }
 
+    if (engineMode === "remote") {
+      const urlError = validateEngineUrlInput(engineUrl);
+      if (urlError) {
+        setConnectionTestError(urlError);
+        setBannerError({
+          errorCode: "INVALID_ENGINE_URL",
+          message: urlError,
+          primaryAction: "Check Engine URL",
+        });
+        return;
+      }
+      const trimmedUrl = engineUrl.trim();
+      payload.engine_url = trimmedUrl;
+      payload.allow_lan_engine = allowLanEngine || !isLoopbackEngineUrl(trimmedUrl);
+      payload.managed_engine = false;
+    } else if (engineMode === "mock" && engineSettingsEdited) {
+      payload.managed_engine = false;
+      payload.allow_lan_engine = false;
+    } else if (engineMode === "local" && engineSettingsEdited) {
+      const trimmedUrl = engineUrl.trim() || DEFAULT_LOCAL_ENGINE_URL;
+      const urlError = validateEngineUrlInput(trimmedUrl);
+      if (urlError) {
+        setConnectionTestError(urlError);
+        setBannerError({
+          errorCode: "INVALID_ENGINE_URL",
+          message: urlError,
+          primaryAction: "Check Engine URL",
+        });
+        return;
+      }
+      payload.engine_url = trimmedUrl;
+      payload.allow_lan_engine = false;
+      payload.managed_engine = true;
+    }
+
     saveSettingsMutation.mutate(payload);
   };
 
-  const handleDownloadStarterPack = async () => {
+  const handleDownloadStarterPack = async (bypassDiskGate = false) => {
     if (!selectedPack || missingPackModelIds.length === 0) {
       return;
     }
+    if (diskBelowPackSize && !bypassDiskGate) {
+      setConfirmLowDiskDownload(true);
+      return;
+    }
+    setConfirmLowDiskDownload(false);
     setBannerError(null);
     setDownloadNotice(null);
 
@@ -475,7 +766,11 @@ export function SetupWizardModal({
                 Workstation Hardware & Storage Setup
               </h2>
               <span className="font-mono-tabular inline-flex items-center rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-[0.06em] text-[#949BAE]">
-                Local Only
+                {engineMode === "remote"
+                  ? "Remote / Colab GPU"
+                  : engineMode === "mock"
+                    ? "Mock Preview"
+                    : "Local Only"}
               </span>
             </div>
             <p id={descriptionId} className="mt-1 text-xs leading-relaxed text-[#949BAE]">
@@ -522,6 +817,50 @@ export function SetupWizardModal({
                 aria-hidden="true"
               />
               <span>{downloadNotice}</span>
+            </div>
+          )}
+
+          {/* Below-8-GB GPU Guidance Banner */}
+          {isBelowMinimumVram && hardware && (
+            <div
+              role="alert"
+              className="space-y-3 rounded-2xl border border-[#E2A93B]/40 border-l-[3px] border-l-[#E2A93B] bg-[#1E1910] p-4 text-xs"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-[#E2A93B]"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 space-y-1">
+                  <p className="font-semibold text-[#F4CA6E]">
+                    Local GPU Below 8 GB VRAM Minimum
+                  </p>
+                  <p className="leading-relaxed text-[#E5E8F0]">
+                    {belowMinimumWarningCopy}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleFocusRemoteGpuSection}
+                  leftIcon={<Cloud className="h-3.5 w-3.5" aria-hidden="true" />}
+                  className="w-full rounded-xl sm:w-auto"
+                >
+                  Connect Remote / Colab GPU
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={saveSettingsMutation.isPending}
+                  onClick={handleSwitchToMockPreview}
+                  className="w-full rounded-xl border-[#E2A93B]/30 bg-[#0B0C10]/80 text-[#F2F4F8] enabled:hover:border-[#E2A93B]/50 enabled:hover:bg-[#14171E] sm:w-auto"
+                >
+                  Switch to Mock Preview Mode
+                </Button>
+              </div>
             </div>
           )}
 
@@ -641,6 +980,7 @@ export function SetupWizardModal({
                 onChange={(event) => {
                   setSelectedTier(event.target.value as HardwareTierId);
                   setDownloadNotice(null);
+                  setConfirmLowDiskDownload(false);
                 }}
                 className="min-h-[44px] sm:min-h-[40px] w-full rounded-xl border border-white/[0.08] bg-[#0B0C10] px-3.5 py-2 text-xs font-medium text-[#F2F4F8] transition-colors hover:border-white/[0.16] focus:border-[#E05A2B]/65"
               >
@@ -683,6 +1023,258 @@ export function SetupWizardModal({
                 </div>
               )}
             </div>
+          </section>
+
+          {/* Remote / Colab GPU Connect Section */}
+          <section
+            ref={remoteSectionRef}
+            aria-labelledby="setup-section-remote-gpu"
+            className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[#151821]"
+          >
+            <button
+              type="button"
+              aria-expanded={remoteSectionExpanded}
+              aria-controls={remotePanelId}
+              onClick={() => setRemoteSectionExpanded((expanded) => !expanded)}
+              className="flex min-h-[48px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-white/[0.02] sm:px-5"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                {remoteSectionExpanded ? (
+                  <ChevronDown
+                    className="h-4 w-4 shrink-0 text-[#949BAE]"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <ChevronRight
+                    className="h-4 w-4 shrink-0 text-[#949BAE]"
+                    aria-hidden="true"
+                  />
+                )}
+                <Cloud className="h-4 w-4 shrink-0 text-[#E05A2B]" aria-hidden="true" />
+                <h3
+                  id="setup-section-remote-gpu"
+                  className="truncate text-xs font-semibold uppercase tracking-[0.07em] text-[#F2F4F8]"
+                >
+                  Remote / Colab GPU Connect
+                </h3>
+              </div>
+
+              <span className="font-mono-tabular shrink-0 rounded-full border border-white/[0.08] bg-[#0B0C10] px-2.5 py-0.5 text-[11px] text-[#949BAE]">
+                {engineMode === "remote"
+                  ? "Remote ComfyUI"
+                  : engineMode === "mock"
+                    ? "Mock Preview"
+                    : "Local ComfyUI"}
+              </span>
+            </button>
+
+            {remoteSectionExpanded && (
+              <div
+                id={remotePanelId}
+                className="space-y-4 border-t border-white/[0.06] p-4 sm:p-5"
+              >
+                <div className="space-y-2">
+                  <span className="block text-xs font-medium text-[#E5E8F0]">
+                    Engine Mode
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Inference engine mode"
+                    className="grid grid-cols-1 gap-1.5 rounded-xl border border-white/[0.06] bg-[#0B0C10] p-1 sm:grid-cols-3"
+                  >
+                    {(
+                      [
+                        { id: "local", label: "Local ComfyUI" },
+                        { id: "remote", label: "Remote / Colab ComfyUI" },
+                        { id: "mock", label: "Mock Preview" },
+                      ] as ReadonlyArray<{ id: SetupEngineMode; label: string }>
+                    ).map((option) => {
+                      const active = engineMode === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => handleSelectEngineMode(option.id)}
+                          className={[
+                            "min-h-[44px] sm:min-h-[34px] rounded-lg px-3 text-xs font-medium transition-all",
+                            active
+                              ? "bg-[#222631] text-[#F2F4F8] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] ring-1 ring-[#E05A2B]/40"
+                              : "text-[#949BAE] hover:bg-white/[0.04] hover:text-[#F2F4F8]",
+                          ].join(" ")}
+                        >
+                          {option.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {engineMode === "mock" ? (
+                  <div className="rounded-xl border border-white/[0.06] bg-[#0B0C10] px-3.5 py-3 text-xs leading-relaxed text-[#C7CCD9]">
+                    {effectiveSystemStatus?.engine.engine_id === "mock"
+                      ? "Mock Preview mode is active for this session. You can test shots, camera presets, timeline assembly, and simulated renders without a GPU."
+                      : "Selecting Mock Preview disables local ComfyUI auto-start and lets you open Studio immediately. To run simulated preview renders on a machine without an 8 GB GPU, start RigSlate with rigslate --engine mock."}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="min-w-0 space-y-1.5">
+                      <label
+                        htmlFor={remoteUrlId}
+                        className="block text-xs font-medium text-[#E5E8F0]"
+                      >
+                        {engineMode === "remote"
+                          ? "Remote ComfyUI Endpoint URL"
+                          : "Local ComfyUI Endpoint URL"}
+                      </label>
+                      <input
+                        ref={remoteUrlInputRef}
+                        id={remoteUrlId}
+                        type="url"
+                        value={engineUrl}
+                        onChange={(event) => {
+                          const nextUrl = event.target.value;
+                          setEngineUrl(nextUrl);
+                          setEngineSettingsEdited(true);
+                          setConnectionTestResult(null);
+                          setConnectionTestError(null);
+                          if (
+                            nextUrl.trim().length > 0 &&
+                            /^https?:\/\//i.test(nextUrl.trim()) &&
+                            !isLoopbackEngineUrl(nextUrl)
+                          ) {
+                            setAllowLanEngine(true);
+                            setEngineMode("remote");
+                          }
+                        }}
+                        placeholder="https://your-colab-tunnel.trycloudflare.com"
+                        className="font-mono-tabular min-h-[44px] sm:min-h-[40px] w-full min-w-0 rounded-xl border border-white/[0.08] bg-[#0B0C10] px-3.5 text-xs text-[#F2F4F8] placeholder:text-[#687083] transition-colors hover:border-white/[0.16] focus:border-[#E05A2B]/65"
+                      />
+                      <p className="text-[11px] text-[#949BAE]">
+                        Point to a Google Colab Cloudflare tunnel, LAN workstation, or RunPod ComfyUI URL.
+                      </p>
+                    </div>
+
+                    <label
+                      htmlFor={allowLanCheckboxId}
+                      className="flex min-h-[44px] sm:min-h-[32px] cursor-pointer items-center gap-2.5 text-xs text-[#E5E8F0]"
+                    >
+                      <input
+                        id={allowLanCheckboxId}
+                        type="checkbox"
+                        checked={allowLanEngine}
+                        onChange={(event) => {
+                          const checked = event.target.checked;
+                          setAllowLanEngine(checked);
+                          setEngineSettingsEdited(true);
+                          setConnectionTestResult(null);
+                          setConnectionTestError(null);
+                          if (checked) {
+                            setEngineMode("remote");
+                          }
+                        }}
+                        className="h-4 w-4 shrink-0 rounded border-white/20 bg-[#0B0C10] accent-[#E05A2B]"
+                      />
+                      <span className="min-w-0">
+                        Allow non-loopback / remote GPU URL (
+                        <code className="font-mono-tabular text-[11px] text-[#C7CCD9]">
+                          allow_lan_engine
+                        </code>
+                        )
+                      </span>
+                    </label>
+
+                    <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        loading={testConnectionMutation.isPending}
+                        onClick={handleTestRemoteConnection}
+                        leftIcon={<Plug className="h-3.5 w-3.5" aria-hidden="true" />}
+                        className="w-full rounded-xl border-white/[0.10] bg-[#0B0C10] text-[#F2F4F8] enabled:hover:border-white/[0.18] enabled:hover:bg-[#1A1E28] sm:w-auto"
+                      >
+                        Test Connection
+                      </Button>
+
+                      {engineMode === "remote" && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          loading={saveSettingsMutation.isPending}
+                          disabled={downloadingPack}
+                          onClick={handleSaveAndConnectRemote}
+                          leftIcon={<Server className="h-3.5 w-3.5" aria-hidden="true" />}
+                          className="w-full rounded-xl sm:w-auto"
+                        >
+                          Save & Connect Remote GPU
+                        </Button>
+                      )}
+                    </div>
+
+                    {connectionTestResult && (
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className={[
+                          "rounded-xl border px-3.5 py-2.5 text-xs",
+                          connectionTestResult.reachable
+                            ? "border-[#3FB97C]/30 bg-[#3FB97C]/[0.08] text-[#E5F7EE]"
+                            : "border-[#E04F5F]/35 bg-[#E04F5F]/10 text-[#F799A4]",
+                        ].join(" ")}
+                      >
+                        {connectionTestResult.reachable ? (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 font-semibold text-[#6FD9A1]">
+                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <span>Engine Reachable</span>
+                              </span>
+                              {connectionTestResult.latency_ms !== null && (
+                                <span className="font-mono-tabular text-[11px] text-[#6FD9A1]">
+                                  {connectionTestResult.latency_ms} ms
+                                </span>
+                              )}
+                            </div>
+                            <p className="font-mono-tabular break-words text-[11px] text-[#E5F7EE]">
+                              {connectionTestResult.gpu_name ?? "Remote ComfyUI GPU"}
+                              {connectionTestResult.vram_total_mb !== null
+                                ? ` / ${formatVramGbFromMb(connectionTestResult.vram_total_mb)} GB VRAM${
+                                    connectionTestResult.vram_free_mb !== null
+                                      ? ` (${formatVramGbFromMb(connectionTestResult.vram_free_mb)} GB free)`
+                                      : ""
+                                  }`
+                                : ""}
+                              {connectionTestResult.node_count !== null
+                                ? ` / ${connectionTestResult.node_count} nodes`
+                                : ""}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="flex items-start gap-2">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span className="break-words">
+                              {connectionTestResult.error ??
+                                "Unable to reach ComfyUI at the specified endpoint."}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {connectionTestError && (
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="flex items-start gap-2 rounded-xl border border-[#E04F5F]/35 bg-[#E04F5F]/10 px-3.5 py-2.5 text-xs text-[#F799A4]"
+                      >
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span className="break-words">{connectionTestError}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </section>
 
           {/* Section 2: Local Storage Paths */}
@@ -795,7 +1387,20 @@ export function SetupWizardModal({
                   {selectedPack.description}
                 </p>
 
-                {diskBelowRecommended && hardware && (
+                {/* Pre-flight Disk Space Check */}
+                {diskBelowPackSize && hardware && packTotalGiB !== null ? (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2.5 rounded-xl border border-[#E04F5F]/35 bg-[#201216] px-3.5 py-2.5 text-xs text-[#F799A4]"
+                  >
+                    <HardDrive className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      Low disk space: current volume reports {hardware.disk_free_gb.toFixed(1)} GiB
+                      free, which is less than the {packTotalGiB} GiB starter pack size. Free space
+                      or change the Model Cache Directory before downloading.
+                    </span>
+                  </div>
+                ) : diskBelowRecommended && hardware ? (
                   <div
                     role="status"
                     className="flex items-start gap-2.5 rounded-xl border border-[#E2A93B]/30 bg-[#1E1910] px-3.5 py-2.5 text-xs text-[#F0C05E]"
@@ -807,7 +1412,71 @@ export function SetupWizardModal({
                       pointing the Model Cache Directory to another drive.
                     </span>
                   </div>
-                )}
+                ) : null}
+
+                {/* 1-Click Download Recommended Pack Action Strip */}
+                <div className="flex flex-col gap-3 rounded-xl border border-white/[0.07] bg-[#0B0C10] px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-xs font-semibold text-[#F2F4F8]">
+                      1-Click Recommended Weights ({selectedTierMeta.label})
+                    </p>
+                    <p className="font-mono-tabular text-[11px] text-[#949BAE]">
+                      {selectedPack.model_ids.length} files / {packTotalGiB ?? selectedPack.total_size_gb.toFixed(2)} GiB total
+                      {hardware ? ` / ${hardware.disk_free_gb.toFixed(1)} GiB free` : ""}
+                    </p>
+                  </div>
+
+                  {confirmLowDiskDownload ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        loading={downloadingPack}
+                        onClick={() => {
+                          void handleDownloadStarterPack(true);
+                        }}
+                        className="rounded-xl"
+                      >
+                        Download Anyway
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setConfirmLowDiskDownload(false)}
+                        className="rounded-xl border-white/[0.10] bg-white/[0.04] text-[#F2F4F8]"
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button
+                      variant={missingPackModelIds.length > 0 ? "primary" : "secondary"}
+                      size="sm"
+                      loading={downloadingPack}
+                      disabled={
+                        missingPackModelIds.length === 0 ||
+                        saveSettingsMutation.isPending
+                      }
+                      onClick={() => {
+                        void handleDownloadStarterPack();
+                      }}
+                      leftIcon={
+                        missingPackModelIds.length === 0 && activePackDownloadCount === 0 ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-[#3FB97C]" aria-hidden="true" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        )
+                      }
+                      className="w-full shrink-0 rounded-xl text-center leading-snug sm:w-auto"
+                    >
+                      {missingPackModelIds.length === 0
+                        ? activePackDownloadCount > 0
+                          ? `Downloading (${activePackDownloadCount})...`
+                          : "Starter Pack Ready"
+                        : "Download Recommended Pack for My GPU"}
+                    </Button>
+                  )}
+                </div>
 
                 <ul
                   aria-label="Starter pack files"
@@ -882,26 +1551,12 @@ export function SetupWizardModal({
 
         {/* Sticky Modal Footer */}
         <footer className="flex shrink-0 flex-col-reverse gap-2.5 border-t border-white/[0.06] bg-[#0D0F14]/90 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="secondary"
-              size="md"
-              loading={downloadingPack}
-              disabled={
-                !selectedPack ||
-                missingPackModelIds.length === 0 ||
-                saveSettingsMutation.isPending
-              }
-              onClick={() => {
-                void handleDownloadStarterPack();
-              }}
-              leftIcon={<Download className="h-4 w-4" aria-hidden="true" />}
-              className="w-full rounded-xl border-white/[0.10] bg-white/[0.04] text-[#F2F4F8] enabled:hover:border-white/[0.18] enabled:hover:bg-white/[0.08] sm:w-auto"
-            >
-              {selectedPack && missingPackModelIds.length === 0
-                ? "Starter Pack Ready"
-                : "Download Starter Pack"}
-            </Button>
+          <div className="min-w-0 text-[11px] text-[#949BAE]">
+            {engineMode === "remote"
+              ? "Saving applies your Remote / Colab ComfyUI endpoint and opens Studio."
+              : engineMode === "mock"
+                ? "Saving stores your local paths and opens Studio in preview mode."
+                : "Model downloads remain optional until you click Download."}
           </div>
 
           <Button
@@ -910,7 +1565,7 @@ export function SetupWizardModal({
             loading={saveSettingsMutation.isPending}
             disabled={downloadingPack || systemStatusQuery.isLoading}
             onClick={handleSaveAndOpen}
-            className="w-full rounded-xl border-[#E05A2B] bg-[#E05A2B] px-5 font-semibold text-white shadow-lg shadow-[#E05A2B]/25 enabled:hover:border-[#EA6536] enabled:hover:bg-[#EA6536] enabled:active:bg-[#C94E23] sm:w-auto"
+            className="w-full shrink-0 rounded-xl border-[#E05A2B] bg-[#E05A2B] px-5 font-semibold text-white shadow-lg shadow-[#E05A2B]/25 enabled:hover:border-[#EA6536] enabled:hover:bg-[#EA6536] enabled:active:bg-[#C94E23] sm:w-auto"
           >
             Save & Open Studio
           </Button>

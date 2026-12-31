@@ -22,8 +22,11 @@ import type {
   ProjectCreate,
   QualityMode,
   QueueState,
+  RemoteEngineTestRequest,
+  RemoteEngineTestResult,
   RenderRequest,
   SettingsUpdate,
+  SettingsUpdatePayload,
   Shot,
   ShotCreate,
   ShotParams,
@@ -140,6 +143,13 @@ export interface HardwareTierProfile {
 export interface EngineLogsResult {
   logs: string;
 }
+
+export type {
+  RemoteEngineTestRequest,
+  RemoteEngineTestResult,
+  SettingsUpdate,
+  SettingsUpdatePayload,
+};
 
 export class RigSlateApiError extends Error {
   readonly status: number;
@@ -686,6 +696,17 @@ function decodeHardwareStatus(raw: unknown): HardwareStatus {
     tier_overridden: readBoolean(obj, "tier_overridden", "HardwareStatus"),
     ffmpeg_available: readBoolean(obj, "ffmpeg_available", "HardwareStatus"),
     ffprobe_available: readBoolean(obj, "ffprobe_available", "HardwareStatus"),
+    below_minimum_vram: readBooleanWithDefault(
+      obj,
+      "below_minimum_vram",
+      false,
+      "HardwareStatus",
+    ),
+    minimum_vram_warning: readNullableString(
+      obj,
+      "minimum_vram_warning",
+      "HardwareStatus",
+    ),
   };
 }
 
@@ -699,6 +720,12 @@ function decodeEngineStatus(raw: unknown): EngineStatus {
     vram_used_mb: readNumberWithDefault(obj, "vram_used_mb", 0, "EngineStatus"),
     vram_total_mb: readNumberWithDefault(obj, "vram_total_mb", 0, "EngineStatus"),
     missing_nodes: readStringArray(obj, "missing_nodes", "EngineStatus", true),
+    allow_lan_engine: readBooleanWithDefault(
+      obj,
+      "allow_lan_engine",
+      false,
+      "EngineStatus",
+    ),
   };
 }
 
@@ -860,6 +887,20 @@ function decodeEngineLogsResult(raw: unknown): EngineLogsResult {
   const obj = requireRecord(raw, "EngineLogsResult");
   return {
     logs: readString(obj, "logs", "EngineLogsResult"),
+  };
+}
+
+function decodeRemoteEngineTestResult(raw: unknown): RemoteEngineTestResult {
+  const obj = requireRecord(raw, "RemoteEngineTestResult");
+  return {
+    reachable: readBoolean(obj, "reachable", "RemoteEngineTestResult"),
+    url: readString(obj, "url", "RemoteEngineTestResult"),
+    latency_ms: readNullableNumber(obj, "latency_ms", "RemoteEngineTestResult"),
+    gpu_name: readNullableString(obj, "gpu_name", "RemoteEngineTestResult"),
+    vram_total_mb: readNullableNumber(obj, "vram_total_mb", "RemoteEngineTestResult"),
+    vram_free_mb: readNullableNumber(obj, "vram_free_mb", "RemoteEngineTestResult"),
+    node_count: readNullableNumber(obj, "node_count", "RemoteEngineTestResult"),
+    error: readNullableString(obj, "error", "RemoteEngineTestResult"),
   };
 }
 
@@ -1061,10 +1102,52 @@ export async function getSystemStatus(signal?: AbortSignal): Promise<SystemStatu
 export async function updateSystemSettings(
   payload: SettingsUpdate,
 ): Promise<SystemStatus> {
+  const body: SettingsUpdate = {};
+  if (payload.projects_root !== undefined) {
+    body.projects_root = payload.projects_root;
+  }
+  if (payload.models_dir !== undefined) {
+    body.models_dir = payload.models_dir;
+  }
+  if (payload.engine_url !== undefined) {
+    body.engine_url = payload.engine_url;
+  }
+  if (payload.hardware_tier_override !== undefined) {
+    body.hardware_tier_override = payload.hardware_tier_override;
+  }
+  if (payload.clear_tier_override !== undefined) {
+    body.clear_tier_override = payload.clear_tier_override;
+  }
+  if (payload.setup_completed !== undefined) {
+    body.setup_completed = payload.setup_completed;
+  }
+  if (payload.allow_lan_engine !== undefined) {
+    body.allow_lan_engine = payload.allow_lan_engine;
+  }
+  if (payload.managed_engine !== undefined) {
+    body.managed_engine = payload.managed_engine;
+  }
   return requestJson(
     "/system/settings",
-    jsonRequestInit("PATCH", payload),
+    jsonRequestInit("PATCH", body),
     decodeSystemStatus,
+  );
+}
+
+export async function testEngineConnection(
+  payload: RemoteEngineTestRequest,
+  signal?: AbortSignal,
+): Promise<RemoteEngineTestResult> {
+  const body: RemoteEngineTestRequest = {
+    engine_url: payload.engine_url,
+  };
+  if (payload.allow_lan_engine !== undefined) {
+    body.allow_lan_engine = payload.allow_lan_engine;
+  }
+  return requestJson(
+    "/system/engine/test-connection",
+    jsonRequestInit("POST", body, signal),
+    decodeRemoteEngineTestResult,
   );
 }
 

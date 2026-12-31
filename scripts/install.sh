@@ -11,6 +11,7 @@ MOCK_ONLY=0
 SKIP_WEB_BUILD=0
 AUTO_YES=0
 ENGINE_DIR_OVERRIDE=""
+MODELS_DIR_OVERRIDE=""
 
 usage() {
   cat <<'EOF'
@@ -24,6 +25,8 @@ Options:
                         print all planned steps, and exit without modifying files.
   --mock-only           Install only the server Python environment (uv sync) and
                         skip external ComfyUI and CUDA setup for zero-GPU development.
+  --models-dir <path>   Override the shared model cache directory
+                        (default: ${RIGSLATE_HOME:-$HOME/.rigslate}/models).
   --engine-dir <path>   Override the isolated ComfyUI runtime directory
                         (default: ${RIGSLATE_HOME:-$HOME/.rigslate}/engine/ComfyUI).
   --skip-web-build      Skip building apps/web/dist even if prebuilt files are absent.
@@ -49,6 +52,22 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-web-build)
       SKIP_WEB_BUILD=1
+      shift
+      ;;
+    --models-dir)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "ERROR: --models-dir requires a directory path." >&2
+        exit 1
+      fi
+      MODELS_DIR_OVERRIDE="$2"
+      shift 2
+      ;;
+    --models-dir=*)
+      MODELS_DIR_OVERRIDE="${1#--models-dir=}"
+      if [[ -z "$MODELS_DIR_OVERRIDE" ]]; then
+        echo "ERROR: --models-dir requires a non-empty directory path." >&2
+        exit 1
+      fi
       shift
       ;;
     --engine-dir)
@@ -84,13 +103,22 @@ while [[ $# -gt 0 ]]; do
 done
 
 RIGSLATE_HOME="${RIGSLATE_HOME:-$HOME/.rigslate}"
-MODELS_DIR="${RIGSLATE_MODELS_DIR:-$RIGSLATE_HOME/models}"
+if [[ -n "$MODELS_DIR_OVERRIDE" ]]; then
+  MODELS_DIR="$MODELS_DIR_OVERRIDE"
+else
+  MODELS_DIR="${RIGSLATE_MODELS_DIR:-$RIGSLATE_HOME/models}"
+fi
 if [[ -n "$ENGINE_DIR_OVERRIDE" ]]; then
   ENGINE_DIR="$ENGINE_DIR_OVERRIDE"
 else
   ENGINE_DIR="$RIGSLATE_HOME/engine/ComfyUI"
 fi
 EXTRA_MODEL_PATHS_FILE="$RIGSLATE_HOME/extra_model_paths.yaml"
+
+HAS_WEB_DIST=0
+if [[ -f "$WEB_DIST_INDEX" ]]; then
+  HAS_WEB_DIST=1
+fi
 
 OS_NAME="$(uname -s 2>/dev/null || echo Unknown)"
 ARCH_NAME="$(uname -m 2>/dev/null || echo Unknown)"
@@ -246,6 +274,8 @@ HAS_FFMPEG=0
 HAS_FFPROBE=0
 HAS_NVIDIA=0
 HAS_PNPM=0
+GPU_VRAM_MIB=0
+MIN_LOCAL_VRAM_MIB=7680
 NVIDIA_SUMMARY=""
 
 if command -v git >/dev/null 2>&1; then
@@ -278,6 +308,14 @@ fi
 
 if command -v nvidia-smi >/dev/null 2>&1; then
   NVIDIA_SUMMARY="$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null | head -n 1 || true)"
+  while IFS= read -r vram_line; do
+    vram_clean="${vram_line//$'\r'/}"
+    vram_clean="${vram_clean// /}"
+    vram_int="${vram_clean%%.*}"
+    if [[ "$vram_int" =~ ^[0-9]+$ ]] && (( vram_int > GPU_VRAM_MIB )); then
+      GPU_VRAM_MIB="$vram_int"
+    fi
+  done < <(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null || true)
   if [[ -n "$NVIDIA_SUMMARY" ]]; then
     HAS_NVIDIA=1
     echo "  [ok]      nvidia-smi : $NVIDIA_SUMMARY"
@@ -292,13 +330,31 @@ else
   fi
 fi
 
-if command -v pnpm >/dev/null 2>&1; then
+if [[ "$HAS_WEB_DIST" -eq 1 ]]; then
+  echo "  [info]    node/pnpm  : skipped (prebuilt apps/web/dist/index.html is already present)"
+elif [[ "$SKIP_WEB_BUILD" -eq 1 ]]; then
+  echo "  [info]    node/pnpm  : skipped (--skip-web-build)"
+elif command -v pnpm >/dev/null 2>&1; then
   HAS_PNPM=1
   echo "  [ok]      pnpm       : $(pnpm --version) (optional)"
 else
   echo "  [info]    pnpm       : not installed (optional when prebuilt apps/web/dist is present)"
 fi
 echo ""
+
+if [[ "$OS_NAME" != "Darwin" || "$ARCH_NAME" != "arm64" ]]; then
+  if [[ "$HAS_NVIDIA" -eq 0 ]]; then
+    echo "Advisory: No CUDA-capable NVIDIA GPU was detected."
+    echo "          Local video rendering recommends 8 GB (8192 MiB) or more of NVIDIA VRAM."
+    echo "          Use Mock Mode (./start-rigslate.sh --mock) or Remote/Colab GPU Connect (./start-rigslate.sh --remote-url <url>)."
+    echo ""
+  elif (( GPU_VRAM_MIB < MIN_LOCAL_VRAM_MIB )); then
+    echo "Advisory: Detected NVIDIA GPU has ${GPU_VRAM_MIB} MiB VRAM."
+    echo "          Local video rendering recommends 8 GB (8192 MiB) or more of NVIDIA VRAM."
+    echo "          Use Mock Mode (./start-rigslate.sh --mock) or Remote/Colab GPU Connect (./start-rigslate.sh --remote-url <url>)."
+    echo ""
+  fi
+fi
 
 if [[ ! -f "$MANIFEST_PATH" ]]; then
   echo "ERROR: Missing engine manifest at $MANIFEST_PATH" >&2
@@ -481,10 +537,10 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   fi
   if [[ "$SKIP_WEB_BUILD" -eq 1 ]]; then
     echo "  7. Static frontend    : skipped (--skip-web-build)"
-  elif [[ -f "$WEB_DIST_INDEX" ]]; then
-    echo "  7. Static frontend    : prebuilt bundle already present at apps/web/dist (no Node.js required)"
+  elif [[ "$HAS_WEB_DIST" -eq 1 ]]; then
+    echo "  7. Static frontend    : prebuilt bundle already present at apps/web/dist (Node.js and pnpm not required)"
   elif [[ "$HAS_PNPM" -eq 1 ]]; then
-    echo "  7. Static frontend    : apps/web/dist missing; would run pnpm --dir apps/web build"
+    echo "  7. Static frontend    : apps/web/dist missing; would run pnpm install --config.minimum-release-age=0 and pnpm --dir apps/web build"
   else
     echo "  7. Static frontend    : apps/web/dist missing and pnpm not found (install Node.js + pnpm or use a release bundle)"
   fi
@@ -597,16 +653,15 @@ if [[ "$SKIP_WEB_BUILD" -eq 1 ]]; then
     echo "[web] Skipped build (--skip-web-build); apps/web/dist/index.html is not present."
   fi
 elif [[ -f "$WEB_DIST_INDEX" ]]; then
-  echo "[web] Prebuilt static bundle already present at apps/web/dist (Node.js not required)."
+  echo "[web] Prebuilt static bundle already present at apps/web/dist (Node.js and pnpm not required)."
 elif command -v pnpm >/dev/null 2>&1; then
-  if [[ ! -d "$REPO_ROOT/apps/web/node_modules" ]]; then
-    pnpm --dir "$REPO_ROOT/apps/web" install --frozen-lockfile
-  fi
+  pnpm --dir "$REPO_ROOT" install --config.minimum-release-age=0 --frozen-lockfile || \
+    pnpm --dir "$REPO_ROOT" install --config.minimum-release-age=0
   pnpm --dir "$REPO_ROOT/apps/web" build
 else
   echo "[web] apps/web/dist/index.html not found and pnpm is not installed."
   echo "[web] Either unpack a prebuilt release bundle or install Node.js 20+ and pnpm, then run:"
-  echo "        pnpm --dir apps/web build"
+  echo "        pnpm install --config.minimum-release-age=0 && pnpm --dir apps/web build"
 fi
 
 echo ""
@@ -614,10 +669,10 @@ echo "RigSlate installation complete."
 echo ""
 if [[ "$MOCK_ONLY" -eq 1 ]]; then
   echo "Start RigSlate in zero-GPU mock mode:"
-  echo "  uv run --project apps/server python scripts/rigslate.py start --engine mock"
+  echo "  ./start-rigslate.sh --mock"
 else
   echo "Start RigSlate Studio:"
-  echo "  uv run --project apps/server python scripts/rigslate.py start"
+  echo "  ./start-rigslate.sh"
 fi
 echo "Run environment diagnostics:"
 echo "  uv run --project apps/server python scripts/rigslate.py doctor"

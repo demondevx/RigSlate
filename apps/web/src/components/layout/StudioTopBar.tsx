@@ -1,12 +1,16 @@
 import {
+  AlertTriangle,
   Camera,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Film,
   HardDrive,
   Layers,
   PanelLeft,
   PanelRight,
+  Plug,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -27,6 +31,9 @@ import type { StudioTab } from "../../stores/studioStore";
 import type {
   HardwareTierId,
   Project,
+  RemoteEngineTestRequest,
+  RemoteEngineTestResult,
+  SettingsUpdate,
   SystemStatus,
   WsEngineHealthPayload,
 } from "../../types/api";
@@ -63,6 +70,12 @@ export interface StudioTopBarProps {
   onRestartEngine: () => void;
   isRestartingEngine?: boolean;
   onOpenSetupWizard: () => void;
+  onTestEngineConnection?: (
+    payload: RemoteEngineTestRequest,
+  ) => Promise<RemoteEngineTestResult>;
+  isTestingEngineConnection?: boolean;
+  onSaveRemoteEngine?: (payload: SettingsUpdate) => Promise<SystemStatus>;
+  isSavingRemoteEngine?: boolean;
   hardwareNotice?: string | null;
   onClearHardwareNotice?: () => void;
   onDiagnosticsOpenChange?: (open: boolean) => void;
@@ -97,6 +110,41 @@ const TIER_OVERRIDE_OPTIONS: ReadonlyArray<{
 ];
 
 const HIGH_VRAM_THRESHOLD = 0.85;
+const MINIMUM_LOCAL_VRAM_MB = 8192;
+const DEFAULT_LOCAL_ENGINE_URL = "http://127.0.0.1:8188";
+
+function isLoopbackEngineUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function validateRemoteUrlInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return "Enter an engine URL.";
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "URL must start with http:// or https://.";
+    }
+    if (!parsed.hostname) {
+      return "URL must include a valid hostname.";
+    }
+    return null;
+  } catch {
+    return "Enter a valid http:// or https:// URL.";
+  }
+}
 
 function isHardwareTierId(value: string): value is HardwareTierId {
   return (
@@ -194,6 +242,10 @@ export function StudioTopBar({
   onRestartEngine,
   isRestartingEngine = false,
   onOpenSetupWizard,
+  onTestEngineConnection,
+  isTestingEngineConnection = false,
+  onSaveRemoteEngine,
+  isSavingRemoteEngine = false,
   hardwareNotice = null,
   onClearHardwareNotice,
   onDiagnosticsOpenChange,
@@ -202,6 +254,12 @@ export function StudioTopBar({
   const [newProjectName, setNewProjectName] = useState("");
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [logsExpanded, setLogsExpanded] = useState(true);
+  const [remoteExpanded, setRemoteExpanded] = useState(false);
+  const [remoteUrlDraft, setRemoteUrlDraft] = useState(DEFAULT_LOCAL_ENGINE_URL);
+  const [allowLanDraft, setAllowLanDraft] = useState(false);
+  const [remoteTestResult, setRemoteTestResult] =
+    useState<RemoteEngineTestResult | null>(null);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
 
   const diagnosticsContainerRef = useRef<HTMLDivElement | null>(null);
   const hardwarePillRef = useRef<HTMLButtonElement | null>(null);
@@ -209,6 +267,9 @@ export function StudioTopBar({
 
   const tierSelectId = useId();
   const logPanelId = useId();
+  const remotePanelId = useId();
+  const remoteUrlInputId = useId();
+  const remoteAllowLanId = useId();
 
   const isControlledProjectForm = showNewProjectForm !== undefined;
   const newProjectFormOpen = isControlledProjectForm
@@ -238,8 +299,23 @@ export function StudioTopBar({
     (open: boolean) => {
       setDiagnosticsOpen(open);
       onDiagnosticsOpenChange?.(open);
+      if (open) {
+        const currentUrl = systemStatus?.engine.url || DEFAULT_LOCAL_ENGINE_URL;
+        const belowMin = Boolean(
+          systemStatus &&
+            (systemStatus.hardware.below_minimum_vram ||
+              (systemStatus.hardware.vram_total_mb > 0 &&
+                systemStatus.hardware.vram_total_mb < MINIMUM_LOCAL_VRAM_MB)),
+        );
+        const currentAllowLan = Boolean(systemStatus?.engine.allow_lan_engine);
+        setRemoteUrlDraft(currentUrl);
+        setAllowLanDraft(currentAllowLan || !isLoopbackEngineUrl(currentUrl));
+        setRemoteExpanded(belowMin || currentAllowLan);
+        setRemoteTestResult(null);
+        setRemoteError(null);
+      }
     },
-    [onDiagnosticsOpenChange],
+    [onDiagnosticsOpenChange, systemStatus],
   );
 
   useEffect(() => {
@@ -341,6 +417,73 @@ export function StudioTopBar({
   const missingNodes = systemStatus?.engine.missing_nodes ?? [];
   const normalizedLogs = normalizeEngineLogs(engineLogs);
   const setupIncomplete = systemStatus !== null && !systemStatus.setup_completed;
+  const isBelowMinimumVram = Boolean(
+    systemStatus &&
+      (systemStatus.hardware.below_minimum_vram ||
+        (systemStatus.hardware.vram_total_mb > 0 &&
+          systemStatus.hardware.vram_total_mb < MINIMUM_LOCAL_VRAM_MB)),
+  );
+
+  const handleTestRemoteUrl = async () => {
+    if (!onTestEngineConnection) {
+      return;
+    }
+    setRemoteError(null);
+    const urlError = validateRemoteUrlInput(remoteUrlDraft);
+    if (urlError) {
+      setRemoteTestResult(null);
+      setRemoteError(urlError);
+      return;
+    }
+    const trimmed = remoteUrlDraft.trim();
+    const requiresLan = !isLoopbackEngineUrl(trimmed);
+    const effectiveAllowLan = allowLanDraft || requiresLan;
+    if (requiresLan && !allowLanDraft) {
+      setAllowLanDraft(true);
+    }
+    try {
+      const result = await onTestEngineConnection({
+        engine_url: trimmed,
+        allow_lan_engine: effectiveAllowLan,
+      });
+      setRemoteTestResult(result);
+    } catch (error: unknown) {
+      setRemoteTestResult(null);
+      setRemoteError(
+        error instanceof Error ? error.message : "Failed to test remote engine connection.",
+      );
+    }
+  };
+
+  const handleSaveRemoteUrl = async () => {
+    if (!onSaveRemoteEngine) {
+      return;
+    }
+    setRemoteError(null);
+    const urlError = validateRemoteUrlInput(remoteUrlDraft);
+    if (urlError) {
+      setRemoteError(urlError);
+      return;
+    }
+    const trimmed = remoteUrlDraft.trim();
+    const nonLoopback = !isLoopbackEngineUrl(trimmed);
+    const effectiveAllowLan = allowLanDraft || nonLoopback;
+    if (nonLoopback && !allowLanDraft) {
+      setAllowLanDraft(true);
+    }
+    try {
+      await onSaveRemoteEngine({
+        engine_url: trimmed,
+        allow_lan_engine: effectiveAllowLan,
+        managed_engine: !effectiveAllowLan && !nonLoopback,
+      });
+      setRemoteError(null);
+    } catch (error: unknown) {
+      setRemoteError(
+        error instanceof Error ? error.message : "Failed to save engine endpoint.",
+      );
+    }
+  };
 
   const handleProjectFormSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -644,13 +787,16 @@ export function StudioTopBar({
               >
                 <div className="flex items-start justify-between gap-2 border-b border-white/[0.06] pb-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-xs font-semibold uppercase tracking-[0.07em] text-[#F2F4F8]">
                         Engine Diagnostics
                       </h2>
                       <Badge tone={statusBadgeTone} dot>
                         {statusBadgeLabel}
                       </Badge>
+                      {isBelowMinimumVram && (
+                        <Badge tone="warn">Under 8 GB Min</Badge>
+                      )}
                     </div>
                     <p className="mt-1 truncate text-xs font-medium text-[#9CA3B2]">
                       {gpuName}
@@ -785,9 +931,12 @@ export function StudioTopBar({
                   </div>
 
                   <div className="flex items-center justify-between gap-2">
-                    <dt className="text-[#9CA3B2]">Engine Endpoint</dt>
-                    <dd className="font-mono-tabular truncate text-[#F2F4F8]">
-                      {systemStatus?.engine.url ?? "http://127.0.0.1:8188"}
+                    <dt className="shrink-0 text-[#9CA3B2]">Engine Endpoint</dt>
+                    <dd
+                      title={systemStatus?.engine.url ?? DEFAULT_LOCAL_ENGINE_URL}
+                      className="font-mono-tabular min-w-0 truncate text-right text-[#F2F4F8]"
+                    >
+                      {systemStatus?.engine.url ?? DEFAULT_LOCAL_ENGINE_URL}
                     </dd>
                   </div>
 
@@ -800,6 +949,173 @@ export function StudioTopBar({
                     </div>
                   )}
                 </dl>
+
+                {isBelowMinimumVram && (
+                  <div className="mt-3 flex items-start gap-2 rounded-lg border border-[#E2A93B]/35 bg-[#1E1910] px-3 py-2 text-[11px] leading-relaxed text-[#F0C05E]">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      Local GPU is under 8 GB VRAM. Connect a Remote / Colab GPU below or switch to
+                      Mock Preview via Setup Wizard.
+                    </span>
+                  </div>
+                )}
+
+                {/* Compact Remote / Colab GPU Connect Panel */}
+                <div className="mt-3 rounded-lg border border-white/[0.06] bg-[#0B0C10]">
+                  <button
+                    type="button"
+                    aria-expanded={remoteExpanded}
+                    aria-controls={remotePanelId}
+                    onClick={() => setRemoteExpanded((open) => !open)}
+                    className="flex min-h-[44px] sm:min-h-[34px] w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs font-medium text-[#F2F4F8] transition-colors hover:text-white"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {remoteExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#9CA3B2]" aria-hidden="true" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#9CA3B2]" aria-hidden="true" />
+                      )}
+                      <Cloud className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]" aria-hidden="true" />
+                      <span className="truncate">Remote / Colab GPU Connect</span>
+                    </span>
+                    {systemStatus?.engine.allow_lan_engine && (
+                      <Badge tone="accent">Remote</Badge>
+                    )}
+                  </button>
+
+                  {remoteExpanded && (
+                    <div
+                      id={remotePanelId}
+                      className="space-y-2.5 border-t border-white/[0.06] p-2.5"
+                    >
+                      <div className="space-y-1">
+                        <label
+                          htmlFor={remoteUrlInputId}
+                          className="block text-[11px] font-medium text-[#9CA3B2]"
+                        >
+                          ComfyUI URL (Colab, Tunnel, or LAN)
+                        </label>
+                        <input
+                          id={remoteUrlInputId}
+                          type="url"
+                          value={remoteUrlDraft}
+                          onChange={(event) => {
+                            const nextUrl = event.target.value;
+                            setRemoteUrlDraft(nextUrl);
+                            setRemoteTestResult(null);
+                            setRemoteError(null);
+                            if (
+                              nextUrl.trim().length > 0 &&
+                              /^https?:\/\//i.test(nextUrl.trim()) &&
+                              !isLoopbackEngineUrl(nextUrl)
+                            ) {
+                              setAllowLanDraft(true);
+                            }
+                          }}
+                          placeholder="https://xxxx.trycloudflare.com"
+                          className="font-mono-tabular min-h-[40px] sm:min-h-[32px] w-full min-w-0 rounded-lg border border-white/[0.08] bg-[#14171E] px-2.5 text-[11px] text-[#F2F4F8] placeholder:text-[#687083] focus:border-[#E05A2B]/65"
+                        />
+                      </div>
+
+                      <label
+                        htmlFor={remoteAllowLanId}
+                        className="flex min-h-[36px] sm:min-h-[26px] cursor-pointer items-center gap-2 text-[11px] text-[#C8CEDB]"
+                      >
+                        <input
+                          id={remoteAllowLanId}
+                          type="checkbox"
+                          checked={allowLanDraft}
+                          onChange={(event) => {
+                            setAllowLanDraft(event.target.checked);
+                            setRemoteTestResult(null);
+                            setRemoteError(null);
+                          }}
+                          className="h-3.5 w-3.5 shrink-0 rounded border-white/20 bg-[#14171E] accent-[#E05A2B]"
+                        />
+                        <span>Allow non-loopback / remote GPU URL</span>
+                      </label>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          loading={isTestingEngineConnection}
+                          disabled={!onTestEngineConnection || isSavingRemoteEngine}
+                          onClick={() => {
+                            void handleTestRemoteUrl();
+                          }}
+                          leftIcon={<Plug className="h-3 w-3" aria-hidden="true" />}
+                          className="rounded-lg border-white/[0.08] bg-[#171A21] text-[#F2F4F8] hover:border-white/[0.15] hover:bg-[#20242E]"
+                        >
+                          Test Connection
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          loading={isSavingRemoteEngine}
+                          disabled={!onSaveRemoteEngine || isTestingEngineConnection}
+                          onClick={() => {
+                            void handleSaveRemoteUrl();
+                          }}
+                          className="rounded-lg"
+                        >
+                          Save & Connect
+                        </Button>
+                      </div>
+
+                      {remoteTestResult && (
+                        <div
+                          role="status"
+                          aria-live="polite"
+                          className={[
+                            "rounded-lg border px-2.5 py-2 text-[11px]",
+                            remoteTestResult.reachable
+                              ? "border-[#3FB97C]/30 bg-[#3FB97C]/10 text-[#E5F7EE]"
+                              : "border-[#E04F5F]/35 bg-[#E04F5F]/10 text-[#F799A4]",
+                          ].join(" ")}
+                        >
+                          {remoteTestResult.reachable ? (
+                            <div className="space-y-0.5">
+                              <div className="flex items-center justify-between gap-1.5 font-medium text-[#6FD9A1]">
+                                <span className="inline-flex items-center gap-1">
+                                  <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  <span>Reachable</span>
+                                </span>
+                                {remoteTestResult.latency_ms !== null && (
+                                  <span className="font-mono-tabular">
+                                    {remoteTestResult.latency_ms} ms
+                                  </span>
+                                )}
+                              </div>
+                              <p className="font-mono-tabular break-words text-[10px] text-[#E5F7EE]">
+                                {remoteTestResult.gpu_name ?? "Remote GPU"}
+                                {remoteTestResult.vram_total_mb !== null
+                                  ? ` / ${formatGb(remoteTestResult.vram_total_mb)} GB VRAM`
+                                  : ""}
+                                {remoteTestResult.node_count !== null
+                                  ? ` / ${remoteTestResult.node_count} nodes`
+                                  : ""}
+                              </p>
+                            </div>
+                          ) : (
+                            <span className="break-words">
+                              {remoteTestResult.error ?? "Remote engine is not reachable."}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {remoteError && (
+                        <p
+                          role="status"
+                          className="rounded-lg border border-[#E04F5F]/35 bg-[#E04F5F]/10 px-2.5 py-1.5 text-[11px] text-[#F799A4]"
+                        >
+                          {remoteError}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 {missingNodes.length > 0 && (
                   <div className="mt-3 rounded-lg border border-[#E2A93B]/30 bg-[#E2A93B]/10 px-3 py-2 text-[11px] text-[#F0C05E]">

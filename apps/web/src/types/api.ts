@@ -259,6 +259,8 @@ export interface HardwareStatus {
   tier_overridden: boolean;
   ffmpeg_available: boolean;
   ffprobe_available: boolean;
+  below_minimum_vram?: boolean;
+  minimum_vram_warning?: string | null;
 }
 
 export interface EngineStatus {
@@ -269,6 +271,7 @@ export interface EngineStatus {
   vram_used_mb: number;
   vram_total_mb: number;
   missing_nodes: string[];
+  allow_lan_engine?: boolean;
 }
 
 export interface SystemStatus {
@@ -287,6 +290,26 @@ export interface SettingsUpdate {
   hardware_tier_override?: HardwareTierId | null;
   clear_tier_override?: boolean;
   setup_completed?: boolean | null;
+  allow_lan_engine?: boolean;
+  managed_engine?: boolean;
+}
+
+export type SettingsUpdatePayload = SettingsUpdate;
+
+export interface RemoteEngineTestRequest {
+  engine_url: string;
+  allow_lan_engine?: boolean;
+}
+
+export interface RemoteEngineTestResult {
+  reachable: boolean;
+  url: string;
+  latency_ms: number | null;
+  gpu_name: string | null;
+  vram_total_mb: number | null;
+  vram_free_mb: number | null;
+  node_count: number | null;
+  error: string | null;
 }
 
 export interface PresetLoraSpec {

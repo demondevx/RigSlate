@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,6 +14,7 @@ EngineMode = Literal["mock", "comfyui"]
 HardwareTierId = Literal["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
 
 DEFAULT_HOME_DIR = Path.home() / ".rigslate"
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 
 MODEL_CACHE_SUBDIRS: tuple[str, ...] = (
     "checkpoints",
@@ -26,6 +28,15 @@ MODEL_CACHE_SUBDIRS: tuple[str, ...] = (
     "mmaudio",
     ".downloads",
 )
+
+
+def is_loopback_engine_url(url: str) -> bool:
+    """Return True when the given engine URL resolves to a loopback host."""
+    try:
+        hostname = (urlsplit(url.strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    return hostname in _LOOPBACK_HOSTS
 
 
 def resolve_repo_root() -> Path:
@@ -129,14 +140,18 @@ class AppConfig(BaseSettings):
                 and settings.engine_url != self.engine_url
             ):
                 updates["engine_url"] = self.engine_url
+            effective_url = str(updates.get("engine_url", settings.engine_url))
+            if not is_loopback_engine_url(effective_url) and settings.managed_engine:
+                updates["managed_engine"] = False
             if updates:
                 settings = settings.model_copy(update=updates)
             return settings
+        effective_managed = self.managed_engine and is_loopback_engine_url(self.engine_url)
         settings = PersistedSettings(
             projects_root=str(self.resolved_projects_root),
             models_dir=str(self.resolved_models_dir),
             engine_url=self.engine_url,
-            managed_engine=self.managed_engine,
+            managed_engine=effective_managed,
             hardware_tier_override=self.hardware_tier_override,
             allow_lan_engine=self.allow_lan_engine,
         )

@@ -262,6 +262,8 @@ class HardwareStatusOut(BaseModel):
     tier_overridden: bool
     ffmpeg_available: bool
     ffprobe_available: bool
+    below_minimum_vram: bool = False
+    minimum_vram_warning: str | None = None
 
 
 class EngineStatusOut(BaseModel):
@@ -269,6 +271,7 @@ class EngineStatusOut(BaseModel):
     connected: bool
     url: str
     managed: bool
+    allow_lan_engine: bool = False
     vram_used_mb: int = 0
     vram_total_mb: int = 0
     missing_nodes: list[str] = Field(default_factory=list)
@@ -287,9 +290,27 @@ class SettingsUpdate(BaseModel):
     projects_root: str | None = None
     models_dir: str | None = None
     engine_url: str | None = None
+    allow_lan_engine: bool | None = None
+    managed_engine: bool | None = None
     hardware_tier_override: HardwareTierId | None = None
     clear_tier_override: bool = False
     setup_completed: bool | None = None
+
+
+class RemoteEngineTestRequest(BaseModel):
+    engine_url: str
+    allow_lan_engine: bool = True
+
+
+class RemoteEngineTestOut(BaseModel):
+    reachable: bool
+    url: str
+    latency_ms: int | None = None
+    gpu_name: str | None = None
+    vram_total_mb: int | None = None
+    vram_free_mb: int | None = None
+    node_count: int | None = None
+    error: str | None = None
 
 
 class PresetLoraSpec(BaseModel):

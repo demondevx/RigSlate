@@ -327,6 +327,8 @@ async def test_probe_hardware_mock_mode_never_calls_nvidia_smi(
     assert status.tier_overridden is False
     assert status.ram_total_gb > 0.0
     assert status.disk_free_gb >= 0.0
+    assert status.below_minimum_vram is False
+    assert status.minimum_vram_warning is None
 
 
 @pytest.mark.asyncio
@@ -343,6 +345,9 @@ async def test_probe_hardware_no_gpu_fallback_and_tier_override(
     assert cpu_only.detected_tier == "tier_low_8g"
     assert cpu_only.active_tier == "tier_low_8g"
     assert cpu_only.tier_overridden is False
+    assert cpu_only.below_minimum_vram is True
+    assert cpu_only.minimum_vram_warning is not None
+    assert cpu_only.minimum_vram_warning.strip() != ""
 
     overridden_mock = await probe_hardware(
         mock_mode=True,

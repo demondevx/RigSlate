@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 WINDOWS_WDDM_HEADROOM_FACTOR: float = 0.85
 NVIDIA_SMI_TIMEOUT_SEC: float = 2.5
+MINIMUM_LOCAL_VRAM_MB: int = 8192
 
 _TIER_PRO_MIN_EFFECTIVE_VRAM_MB = 22528
 _TIER_STD_MIN_EFFECTIVE_VRAM_MB = 15360
@@ -76,7 +77,7 @@ TIER_PROFILES: dict[HardwareTierId, TierExecutionProfile] = {
         tiled_vae_decode=True,
         tiled_vae_encode=False,
         cpu_text_encoder_offload=True,
-        block_swap_count=40,
+        block_swap_count=20,
         enable_teacache=False,
         workflow_template="wan22_i2v_gguf.json",
         supports_uni3c=False,
@@ -92,11 +93,11 @@ TIER_PROFILES: dict[HardwareTierId, TierExecutionProfile] = {
         max_width=832,
         max_height=480,
         draft_steps=8,
-        quality_steps=16,
+        quality_steps=10,
         tiled_vae_decode=True,
         tiled_vae_encode=False,
         cpu_text_encoder_offload=True,
-        block_swap_count=24,
+        block_swap_count=12,
         enable_teacache=True,
         workflow_template="wan22_i2v_gguf.json",
         supports_uni3c=False,
@@ -116,7 +117,7 @@ TIER_PROFILES: dict[HardwareTierId, TierExecutionProfile] = {
         tiled_vae_decode=True,
         tiled_vae_encode=False,
         cpu_text_encoder_offload=True,
-        block_swap_count=12,
+        block_swap_count=0,
         enable_teacache=True,
         workflow_template="wan22_i2v_fp8.json",
         supports_uni3c=True,
@@ -131,8 +132,8 @@ TIER_PROFILES: dict[HardwareTierId, TierExecutionProfile] = {
         quantization="fp8_bf16",
         max_width=1280,
         max_height=720,
-        draft_steps=12,
-        quality_steps=30,
+        draft_steps=8,
+        quality_steps=25,
         tiled_vae_decode=False,
         tiled_vae_encode=False,
         cpu_text_encoder_offload=False,
@@ -286,6 +287,8 @@ async def probe_hardware(
         vram_free_mb = _MOCK_VRAM_FREE_MB
         effective_vram_mb = _MOCK_VRAM_TOTAL_MB
         detected_tier: HardwareTierId = _MOCK_DETECTED_TIER
+        below_minimum_vram = False
+        minimum_vram_warning: str | None = None
     else:
         host_metrics, gpu_info = await asyncio.gather(
             asyncio.to_thread(_probe_host_metrics_sync, disk_path),
@@ -306,6 +309,21 @@ async def probe_hardware(
             effective_vram_mb = 0
             detected_tier = "tier_low_8g"
 
+        below_minimum_vram = vram_total_mb < MINIMUM_LOCAL_VRAM_MB
+        if vram_total_mb <= 0:
+            minimum_vram_warning = (
+                "No local CUDA GPU detected. Use Mock Mode to explore the studio "
+                "or connect a Remote / Colab GPU engine."
+            )
+        elif vram_total_mb < MINIMUM_LOCAL_VRAM_MB:
+            minimum_vram_warning = (
+                f"Detected {gpu_name} ({vram_total_mb / 1024:.1f} GB VRAM) is below the 8 GB "
+                "local GPU floor. Local renders may be slow or hit CUDA_OOM; try Mock Mode "
+                "or connect a Remote / Colab GPU."
+            )
+        else:
+            minimum_vram_warning = None
+
     active_tier: HardwareTierId = tier_override if tier_override is not None else detected_tier
     return HardwareStatusOut(
         gpu_name=gpu_name,
@@ -320,10 +338,13 @@ async def probe_hardware(
         tier_overridden=tier_override is not None,
         ffmpeg_available=ffmpeg_available,
         ffprobe_available=ffprobe_available,
+        below_minimum_vram=below_minimum_vram,
+        minimum_vram_warning=minimum_vram_warning,
     )
 
 
 __all__ = [
+    "MINIMUM_LOCAL_VRAM_MB",
     "NVIDIA_SMI_TIMEOUT_SEC",
     "TIER_PROFILES",
     "WINDOWS_WDDM_HEADROOM_FACTOR",

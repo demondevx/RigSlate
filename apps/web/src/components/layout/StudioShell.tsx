@@ -40,6 +40,7 @@ import {
   listTakes,
   renderShot,
   restartEngine,
+  testEngineConnection,
   updateShot,
   updateSystemSettings,
   uploadAsset,
@@ -55,6 +56,8 @@ import type {
   CameraPreset,
   HardwareTierId,
   PresetCategory,
+  RemoteEngineTestRequest,
+  SettingsUpdate,
   Shot,
   ShotParams,
   StartFrameGenerateResponse,
@@ -1026,6 +1029,31 @@ export function StudioShell() {
       setHardwareNotice("Local inference engine restarted.");
       void queryClient.invalidateQueries({ queryKey: ["system-status"] });
       void queryClient.invalidateQueries({ queryKey: ["queue"] });
+    },
+    onError: (error) => {
+      setApiError(normalizeError(error));
+    },
+  });
+
+  const testEngineConnectionMutation = useMutation({
+    mutationFn: (payload: RemoteEngineTestRequest) =>
+      testEngineConnection(payload),
+  });
+
+  const saveRemoteEngineMutation = useMutation({
+    mutationFn: (payload: SettingsUpdate) => updateSystemSettings(payload),
+    onSuccess: (updatedStatus) => {
+      setApiError(null);
+      clearStoreError();
+      queryClient.setQueryData(["system-status"], updatedStatus);
+      setHardwareNotice(
+        updatedStatus.engine.allow_lan_engine
+          ? `Connected to remote engine at ${updatedStatus.engine.url}.`
+          : `Engine endpoint updated to ${updatedStatus.engine.url}.`,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["models"] });
+      void queryClient.invalidateQueries({ queryKey: ["presets"] });
     },
     onError: (error) => {
       setApiError(normalizeError(error));
@@ -2028,6 +2056,14 @@ export function StudioShell() {
         onRestartEngine={() => restartEngineMutation.mutate()}
         isRestartingEngine={restartEngineMutation.isPending}
         onOpenSetupWizard={() => setSetupWizardOpen(true)}
+        onTestEngineConnection={(payload) =>
+          testEngineConnectionMutation.mutateAsync(payload)
+        }
+        isTestingEngineConnection={testEngineConnectionMutation.isPending}
+        onSaveRemoteEngine={(payload) =>
+          saveRemoteEngineMutation.mutateAsync(payload)
+        }
+        isSavingRemoteEngine={saveRemoteEngineMutation.isPending}
         hardwareNotice={hardwareNotice}
         onClearHardwareNotice={() => setHardwareNotice(null)}
         onDiagnosticsOpenChange={setDiagnosticsOpen}
@@ -2707,6 +2743,16 @@ export function StudioShell() {
           setWizardDismissed(true);
           setSetupWizardOpen(false);
           queryClient.setQueryData(["system-status"], updatedStatus);
+          void queryClient.invalidateQueries({ queryKey: ["system-status"] });
+          void queryClient.invalidateQueries({ queryKey: ["models"] });
+          void queryClient.invalidateQueries({ queryKey: ["presets"] });
+          if (updatedStatus.engine.allow_lan_engine) {
+            setStageNotice(
+              `Connected to remote GPU engine at ${updatedStatus.engine.url}.`,
+            );
+          } else if (updatedStatus.engine.engine_id === "mock") {
+            setStageNotice("Studio opened in Mock Preview mode.");
+          }
         }}
         systemStatus={systemStatus}
         allowDismiss

@@ -4,11 +4,12 @@ import {
   getSystemStatus,
   listProjects,
   renderShot,
+  testEngineConnection,
   toApiErrorPayload,
 } from "../api/client";
 import { computeReconnectDelayMs, parseWsEventEnvelope } from "../api/ws";
 import { useStudioStore } from "../stores/studioStore";
-import type { SystemStatus } from "../types/api";
+import type { RemoteEngineTestResult, SystemStatus } from "../types/api";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -188,6 +189,7 @@ describe("api client and RigSlateApiError", () => {
         vram_used_mb: 2048,
         vram_total_mb: 12288,
         missing_nodes: [],
+        allow_lan_engine: false,
       },
       hardware: {
         gpu_name: "NVIDIA RTX 4070",
@@ -202,6 +204,8 @@ describe("api client and RigSlateApiError", () => {
         tier_overridden: false,
         ffmpeg_available: true,
         ffprobe_available: true,
+        below_minimum_vram: false,
+        minimum_vram_warning: null,
       },
       projects_root: "C:/rigslate/projects",
       models_dir: "C:/rigslate/models",
@@ -215,6 +219,72 @@ describe("api client and RigSlateApiError", () => {
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/v1/system/status",
       expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("posts testEngineConnection and decodes reachable and unreachable RemoteEngineTestResult payloads", async () => {
+    const reachablePayload: RemoteEngineTestResult = {
+      reachable: true,
+      url: "https://colab-gpu.trycloudflare.com",
+      latency_ms: 42,
+      gpu_name: "NVIDIA RTX PRO 6000",
+      vram_total_mb: 98304,
+      vram_free_mb: 95232,
+      node_count: 148,
+      error: null,
+    };
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(reachablePayload, 200));
+
+    const reachableResult = await testEngineConnection({
+      engine_url: "https://colab-gpu.trycloudflare.com",
+      allow_lan_engine: true,
+    });
+    expect(reachableResult).toEqual(reachablePayload);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/v1/system/engine/test-connection",
+      expect.objectContaining({
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          engine_url: "https://colab-gpu.trycloudflare.com",
+          allow_lan_engine: true,
+        }),
+      }),
+    );
+
+    const unreachablePayload: RemoteEngineTestResult = {
+      reachable: false,
+      url: "https://offline-gpu.trycloudflare.com",
+      latency_ms: null,
+      gpu_name: null,
+      vram_total_mb: null,
+      vram_free_mb: null,
+      node_count: null,
+      error: "Connection timed out while probing /system_stats.",
+    };
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(unreachablePayload, 200));
+
+    const unreachableResult = await testEngineConnection({
+      engine_url: "https://offline-gpu.trycloudflare.com",
+      allow_lan_engine: true,
+    });
+    expect(unreachableResult).toEqual(unreachablePayload);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/v1/system/engine/test-connection",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          engine_url: "https://offline-gpu.trycloudflare.com",
+          allow_lan_engine: true,
+        }),
+      }),
     );
   });
 });
