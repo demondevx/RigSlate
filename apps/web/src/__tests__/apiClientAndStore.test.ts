@@ -180,7 +180,7 @@ describe("api client and RigSlateApiError", () => {
 
   it("decodes a valid SystemStatus response", async () => {
     const statusPayload: SystemStatus = {
-      version: "0.1.0",
+      version: "0.2.0",
       engine: {
         engine_id: "comfyui",
         connected: true,

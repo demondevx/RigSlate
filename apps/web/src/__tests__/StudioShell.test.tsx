@@ -70,7 +70,7 @@ function createFixtures(): {
   queue: QueueState;
 } {
   const systemStatus: SystemStatus = {
-    version: "0.1.0",
+    version: "0.2.0",
     engine: {
       engine_id: "comfyui",
       connected: true,

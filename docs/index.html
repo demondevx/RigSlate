@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>RigSlate | Open-Source Local AI Cinema Camera and Synchronized Audio Studio</title>
-  <meta name="description" content="RigSlate is a free, MIT-licensed, self-hosted local AI video and cinematography studio. Run Wan 2.2 Dual-Expert MoE 720p, Official LTX-2.3 2-Stage HD Native Audio+Video, 24 camera presets, 3D Uni3C paths, 5 visual styles, and 24 fps MMAudio Foley on 8 GB to 24 GB+ GPUs with zero API keys.">
-  <meta name="keywords" content="RigSlate, local AI video generator, open source AI cinematography, Wan 2.2 Dual Expert MoE, LTX-2.3 native audio video, MMAudio video to audio, camera motion LoRA, ComfyUI studio UI, self-hosted AI video, Uni3C 3D camera path, ReCamMaster, RealVisXL V5.0, MIT license">
+  <title>RigSlate v0.2.0 | Open-Source Local AI Cinema Camera and Prompt-to-Film Studio</title>
+  <meta name="description" content="RigSlate v0.2.0 is a free, MIT-licensed, self-hosted local AI cinema studio. Direct up to 3-minute multi-shot films from one prompt, upscale to 1080p or 2K with SeedVR2, run Wan 2.2 Dual-Expert MoE 720p, LTX-2.3 2-Stage HD Native AV with Camera Control LoRA, 24 camera presets, and 61 ungated models via 1-click launchers or Remote/Colab GPU Connect.">
+  <meta name="keywords" content="RigSlate, local AI video generator, open source AI cinematography, Prompt-to-Film Director, SeedVR2 1080p 2K upscaling, Wan 2.2 Dual Expert MoE, LTX-2.3 Camera Control LoRA, LTX-2.3 native audio video, MMAudio video to audio, camera motion LoRA, ComfyUI studio UI, Remote Colab GPU Connect, self-hosted AI video, Uni3C 3D camera path, ReCamMaster, RealVisXL V5.0, MIT license">
   <meta name="robots" content="index, follow, max-image-preview:large, max-video-preview:-1, max-snippet:-1">
   <meta name="theme-color" content="#08090C">
   <link rel="canonical" href="https://demondevx.github.io/RigSlate/">
 
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="RigSlate">
-  <meta property="og:title" content="RigSlate | Open-Source Local AI Cinema Camera and Synchronized Audio Studio">
-  <meta property="og:description" content="Self-hosted local AI video studio with Wan 2.2 Dual-Expert MoE 720p, LTX-2.3 2-Stage HD Native AV, 24 camera presets, 5 visual styles, and 24 fps MMAudio sound on 8 GB to 24 GB+ VRAM.">
+  <meta property="og:title" content="RigSlate v0.2.0 | Open-Source Local AI Cinema Camera and Prompt-to-Film Studio">
+  <meta property="og:description" content="1-Prompt Film Director up to 3 min, SeedVR2 1080p/2K upscaling, Wan 2.2 Dual-Expert MoE, LTX-2.3 Camera Control LoRA, 1-click launchers, Remote/Colab GPU Connect, and 61 ungated open-weight models.">
   <meta property="og:url" content="https://demondevx.github.io/RigSlate/">
   <meta property="og:image" content="https://demondevx.github.io/RigSlate/media/og-preview.png">
   <meta property="og:image:width" content="1280">
@@ -21,8 +21,8 @@
   <meta property="og:image:alt" content="RigSlate local AI cinema camera studio showing live-action, 2D anime, and dark-room workstation previews">
 
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="RigSlate | Open-Source Local AI Cinema Camera Studio">
-  <meta name="twitter:description" content="Wan 2.2 Dual-Expert MoE 720p, LTX-2.3 2-Stage HD Native Audio+Video, 24 camera presets, 5 visual styles, and 24 fps MMAudio Foley locally with zero API keys.">
+  <meta name="twitter:title" content="RigSlate v0.2.0 | Open-Source Local AI Cinema Camera and Film Studio">
+  <meta name="twitter:description" content="Prompt-to-Film Director up to 3 min, SeedVR2 1080p/2K temporal upscaling, LTX-2.3 Camera Controls LoRA, 1-click launchers, Remote/Colab GPU Connect, and 61 ungated models locally.">
   <meta name="twitter:image" content="https://demondevx.github.io/RigSlate/media/og-preview.png">
 
   <script type="application/ld+json">
@@ -35,7 +35,7 @@
         "applicationCategory": "MultimediaApplication",
         "applicationSubCategory": "AI Video Synthesis and Cinematography Studio",
         "operatingSystem": "Windows, Linux, macOS",
-        "softwareVersion": "0.1.0",
+        "softwareVersion": "0.2.0",
         "license": "https://opensource.org/licenses/MIT",
         "isAccessibleForFree": true,
         "offers": {
@@ -51,15 +51,15 @@
           "https://demondevx.github.io/RigSlate/media/start-frame-studio.png",
           "https://demondevx.github.io/RigSlate/media/timeline-audio-sync.png"
         ],
-        "description": "Self-hosted, local-first AI cinema camera workstation combining Wan 2.2 Dual-Expert MoE 720p, Official LTX-2.3 2-Stage HD Native Audio+Video, 24 camera presets, 3D Uni3C camera trajectories, 5 visual style modes, and 24 fps MMAudio Foley on 8 GB to 24 GB+ GPUs with zero API keys.",
+        "description": "Self-hosted, local-first AI cinema camera and Prompt-to-Film workstation combining multi-shot storyboard planning up to 3 minutes, SeedVR2 1080p and 2K temporal upscaling, Wan 2.2 Dual-Expert MoE 720p, Official LTX-2.3 2-Stage HD Native Audio+Video with Camera Controls LoRA, 24 camera presets, 5 visual styles, 24 fps MMAudio Foley, 1-click launchers, and Remote/Colab GPU Connect across 61 ungated open-weight models.",
         "featureList": [
-          "Wan 2.2 Dual-Expert MoE HighNoise + LowNoise at native 1280x720 and GGUF Q5_K_M",
-          "Official LTX-2.3 2-Stage HD 1280x704 Native Joint Audio+Video",
-          "24 built-in camera motion presets with verified LoRA trigger phrases",
-          "5 Visual Style modes including Live-Action Realism with RealVisXL V5.0 and Anime 2D",
-          "Universal 24 fps frame-synced MMAudio Foley and SFX across all video engines",
-          "1-click Extend Shot continuation and -18 LUFS loudness-normalized Rough-Cut Timeline",
-          "57 ungated SHA-256 verified Hugging Face open weights across 8 GB to 24 GB+ VRAM tiers"
+          "1-Prompt Prompt-to-Film Director planning up to 3 minutes (36 shots) with CIELAB drift matching, SQLite crash-restart resume, and -18 LUFS Final Film export",
+          "SeedVR2 temporal video upscaling at 1080p (3B FP8 on 8 GB+ GPUs) and 2K 2560x1440 (7B Sharp FP8 on 16-24 GB+ GPUs) with synchronized AAC audio preservation",
+          "Official LTX-2.3 2-Stage HD 1280x704 Native Joint Audio+Video with directional LTX-2.3 Camera Controls LoRA (zoom, pan, tilt)",
+          "Wan 2.2 Dual-Expert MoE HighNoise + LowNoise at native 1280x720 FP8 and 832x480 GGUF Q5_K_M",
+          "1-click Windows Start-RigSlate.bat and POSIX start-rigslate.sh launchers with auto-setup and prebuilt web bundle support",
+          "Below-8 GB GPU guidance with 1-click Remote / Colab GPU Connect and zero-GPU Mock Preview mode",
+          "61 ungated SHA-256 verified Hugging Face open weights with zero API keys and MIT vs. GPL-3.0 isolation"
         ]
       },
       {
@@ -106,31 +106,31 @@
             "name": "Does RigSlate require paid API keys or cloud accounts?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. RigSlate is 100% local-first and runs on 127.0.0.1. All 57 models in its catalog are ungated Hugging Face open weights in safe .safetensors or .gguf formats verified with SHA-256 checksums."
+              "text": "No. RigSlate is 100% local-first and runs on 127.0.0.1. All 61 models in its catalog are ungated Hugging Face open weights in safe .safetensors or .gguf formats verified with SHA-256 checksums."
             }
           },
           {
             "@type": "Question",
-            "name": "What GPU VRAM is needed to run RigSlate?",
+            "name": "Can RigSlate plan and render multi-shot films up to 3 minutes from a single prompt?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "RigSlate automatically profiles your GPU across four tiers: 8 GB (Wan 2.2 TI2V 5B GGUF Q4_K_M at 480p), 12 GB (Wan 2.2 14B Dual-Expert MoE GGUF Q5_K_M at 480p), 16 GB (Wan 2.2 Dual-Expert MoE FP8 at 720p and LTX-2.3 2-Stage HD at 1280x704), and 24 GB+ (full untiled decode plus Uni3C 3D paths and ReCamMaster)."
+              "text": "Yes. The v0.2.0 Prompt-to-Film Director turns a single prompt into an editable storyboard (10s, 30s, 1 min, or 3 min, up to 36 shots) combining fresh PuLID/FaceID character-reference cuts and CIELAB-anchored last-frame continuations, with SQLite crash-restart resume and automatic -18 LUFS Final Film export."
             }
           },
           {
             "@type": "Question",
-            "name": "Can RigSlate generate both live-action realism and anime or stylized videos?",
+            "name": "What GPU VRAM is needed to run RigSlate and SeedVR2 upscaling?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Yes. RigSlate includes 5 opt-in Visual Style modes (Live-Action Realism using ungated RealVisXL V5.0 plus optional 35mm film grain, Anime / 2D, 3D Animation / CGI, Cartoon / Stylized, and Custom / Raw with zero hidden filters)."
+              "text": "RigSlate profiles local NVIDIA GPUs across four tiers (8 GB, 12 GB, 16 GB, and 24 GB+ VRAM) with unified 20/12/0/0 block swapping. SeedVR2 1080p upscaling runs on all 8 GB+ tiers via SeedVR2 3B FP8, while 2K (2560x1440) runs on 16-24 GB+ tiers via SeedVR2 7B Sharp FP8. Machines with under 8 GB VRAM or no local GPU can explore in Mock Preview mode or connect to a Remote / Colab ComfyUI GPU via --remote-url."
             }
           },
           {
             "@type": "Question",
-            "name": "How does RigSlate generate synchronized sound?",
+            "name": "How does RigSlate generate synchronized sound and directional camera control?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "RigSlate supports both universal 24 fps MMAudio 44k v2 Foley and SFX across all video engines (after flushing video VRAM via ComfyUI /free) and official LTX-2.3 2-Stage HD native joint audio+video."
+              "text": "RigSlate pairs 24 Wan Camera LoRA presets and the LTX-2.3 Camera Controls LoRA (zoom, pan, tilt) with both universal 24 fps MMAudio 44k v2 Foley across all video engines (after ComfyUI /free VRAM eviction) and official LTX-2.3 2-Stage HD native joint audio+video, preserving synchronized AAC audio across SeedVR2 1080p/2K upscaling."
             }
           }
         ]
@@ -251,21 +251,21 @@
     }
     h1 {
       margin: 18px auto 16px;
-      max-width: 860px;
+      max-width: 880px;
       font-size: clamp(2.1rem, 4.4vw, 3.35rem);
       line-height: 1.12;
       letter-spacing: -0.025em;
     }
     .hero-sub {
       margin: 0 auto 28px;
-      max-width: 740px;
+      max-width: 780px;
       color: var(--text-secondary);
       font-size: 1.08rem;
     }
     .hero-ctas { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; margin-bottom: 26px; }
     .stat-strip {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
       gap: 12px;
       margin-top: 28px;
     }
@@ -281,7 +281,7 @@
 
     section { padding: 48px 0; border-top: 1px solid rgba(255, 255, 255, 0.05); }
     h2 { margin: 0 0 10px; font-size: clamp(1.5rem, 2.8vw, 2.05rem); letter-spacing: -0.02em; }
-    .section-lead { margin: 0 0 26px; max-width: 760px; color: var(--text-secondary); }
+    .section-lead { margin: 0 0 26px; max-width: 780px; color: var(--text-secondary); }
 
     .video-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 20px; }
     .card {
@@ -309,7 +309,7 @@
     }
     .chip-ok { border-color: rgba(63, 185, 124, 0.45); color: #95E4B9; }
 
-    .feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+    .feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
     .feature-box {
       background: var(--bg-panel);
       border: 1px solid var(--border);
@@ -331,7 +331,7 @@
     .shot-frame figcaption { padding: 12px 16px; font-size: 0.88rem; color: var(--text-secondary); border-top: 1px solid var(--border); }
 
     .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-panel); }
-    table { width: 100%; border-collapse: collapse; min-width: 680px; font-size: 0.9rem; }
+    table { width: 100%; border-collapse: collapse; min-width: 720px; font-size: 0.9rem; }
     th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--border); }
     th { background: var(--bg-surface); color: var(--text-primary); font-weight: 600; }
     tr:last-child td { border-bottom: 0; }
@@ -403,23 +403,23 @@
 
   <main id="top">
     <section class="hero wrap" style="border-top: 0;">
-      <span class="eyebrow">MIT License | Local-First | Zero API Keys</span>
-      <h1>Local-First AI Cinema Camera and Synchronized Audio Studio</h1>
+      <span class="eyebrow">v0.2.0 | MIT License | Local-First | Zero API Keys</span>
+      <h1>Local-First AI Cinema Camera and Prompt-to-Film Studio</h1>
       <p class="hero-sub">
-        Direct Wan 2.2 Dual-Expert MoE 720p, Official LTX-2.3 2-Stage HD Native Audio+Video, 24 camera motion presets,
-        3D Uni3C camera trajectories, 5 visual styles, and 24 fps MMAudio Foley locally on 127.0.0.1.
+        Direct multi-shot films up to 3 minutes from one prompt, upscale to 1080p or 2K with SeedVR2, control
+        Wan 2.2 Dual-Expert MoE 720p and LTX-2.3 2-Stage HD Native AV with Camera Controls LoRA, and launch in one click locally or via Remote / Colab GPU Connect.
       </p>
       <div class="hero-ctas">
-        <a class="btn btn-primary" href="#quick-start">Install Locally</a>
+        <a class="btn btn-primary" href="#quick-start">1-Click Quick Start</a>
         <a class="btn" href="#showcase">Watch Real GPU Demos (With Sound)</a>
         <a class="btn" href="https://github.com/demondevx/RigSlate">Star on GitHub</a>
       </div>
       <div class="stat-strip">
-        <div class="stat-card"><strong>57 Models</strong><span>100% ungated SHA-256 open weights</span></div>
-        <div class="stat-card"><strong>24 Presets</strong><span>Verified LoRA trigger phrases + 3D paths</span></div>
-        <div class="stat-card"><strong>5 Styles</strong><span>Realism, Anime 2D, CGI 3D, Cartoon, Raw</span></div>
-        <div class="stat-card"><strong>8 to 24 GB+</strong><span>4-tier VRAM matrix + WDDM guard</span></div>
-        <div class="stat-card"><strong>0.5 ms Sync</strong><span>24 fps MMAudio + -18 LUFS timeline</span></div>
+        <div class="stat-card"><strong>61 Models</strong><span>100% ungated SHA-256 open weights</span></div>
+        <div class="stat-card"><strong>Up to 3 Min</strong><span>1-Prompt Film Director + crash resume</span></div>
+        <div class="stat-card"><strong>1080p / 2K</strong><span>SeedVR2 temporal upscaling + audio sync</span></div>
+        <div class="stat-card"><strong>24 Presets</strong><span>Wan + LTX-2.3 Camera Controls LoRA</span></div>
+        <div class="stat-card"><strong>1-Click + Remote</strong><span>8 to 24 GB+ local or Colab GPU</span></div>
       </div>
     </section>
 
@@ -495,56 +495,56 @@
     <section id="studio-ui" class="wrap">
       <h2>Dark-Room 3-Pane Studio Interface</h2>
       <p class="section-lead">
-        Built for cinematography workflows: framing guides, interactive A/B take comparison, local start-frame synthesis,
-        3D camera trajectory curves, and rough-cut timeline exports from a single loopback port.
+        Built for cinematography workflows: Prompt-to-Film storyboard planning, framing guides, interactive A/B take comparison,
+        local start-frame synthesis, 3D camera trajectory curves, and loudness-normalized film exports from a single loopback port.
       </p>
       <div class="shots-grid">
         <figure class="shot-frame" style="margin: 0;">
           <img src="media/studio-desktop.png" alt="RigSlate 3-pane dark-room Studio desktop workspace" loading="lazy">
-          <figcaption><strong>Desktop 3-Pane Workstation:</strong> Shot List &amp; 24 Camera Presets, Center Stage with framing overlays and Take Bin, and Shot Inspector with Visual Style and Film Grain controls.</figcaption>
+          <figcaption><strong>Desktop 3-Pane Workstation:</strong> Shot List &amp; 24 Camera Presets, Center Stage with framing overlays and Take Bin, and Shot Inspector with Visual Style, SeedVR2 resolution, and Film Grain controls.</figcaption>
         </figure>
         <div class="shots-subgrid">
           <figure class="shot-frame" style="margin: 0;">
             <img src="media/start-frame-studio.png" alt="RigSlate Local Start-Frame Studio modal with 5 visual styles" loading="lazy">
-            <figcaption><strong>Local Start-Frame Studio:</strong> 5 opt-in Visual Styles, ungated RealVisXL V5.0 / FLUX.1-schnell / SDXL Turbo selection, and 1 to 3 PuLID character identity refs.</figcaption>
+            <figcaption><strong>Local Start-Frame Studio:</strong> 5 opt-in Visual Styles, ungated RealVisXL V5.0 / FLUX.1-schnell / SDXL Turbo selection, and 1 to 3 PuLID / FaceID character identity refs.</figcaption>
           </figure>
           <figure class="shot-frame" style="margin: 0;">
             <img src="media/timeline-audio-sync.png" alt="RigSlate Rough-Cut Storyboard Timeline with loudness normalization" loading="lazy">
-            <figcaption><strong>Rough-Cut Storyboard Timeline:</strong> Per-clip trim sliders, batch render queue, -18 LUFS loudness normalization, and smooth 150 ms / 300 ms audio crossfades.</figcaption>
+            <figcaption><strong>Rough-Cut Storyboard Timeline:</strong> Per-clip trim sliders, unattended film render queue, -18 LUFS loudness normalization, and smooth 150 ms / 300 ms audio crossfades.</figcaption>
           </figure>
         </div>
       </div>
     </section>
 
     <section id="capabilities" class="wrap">
-      <h2>Core Architecture and Capabilities</h2>
+      <h2>Core Architecture and v0.2.0 Capabilities</h2>
       <p class="section-lead">
-        Engineered for reliability, reproducibility, and clean MIT vs. GPL-3.0 separation.
+        Engineered for long-form reliability, cinema camera control, and strict MIT vs. GPL-3.0 process separation.
       </p>
       <div class="feature-grid">
         <div class="feature-box">
-          <h3>Wan 2.2 Dual-Expert MoE</h3>
-          <p>Splits early camera motion on the High-Noise expert and fine surface detail on the Low-Noise expert with <code>ModelSamplingSD3(shift=5.0)</code> and paired LightX2V LoRAs.</p>
+          <h3>Prompt-to-Film Director (Up to 3 Min)</h3>
+          <p>Turn one prompt into a <code>10s</code>, <code>30s</code>, <code>1 min</code>, or <code>3 min</code> storyboard (up to 36 shots) with fresh PuLID cuts, CIELAB drift-matched continuations, per-tier ETA, SQLite crash-restart resume, and automatic <code>-18 LUFS</code> Final Film export.</p>
         </div>
         <div class="feature-box">
-          <h3>Official LTX-2.3 2-Stage HD</h3>
-          <p>Generates half-res joint audio-video latents, upscales 2x with <code>LTXVLatentUpsampler</code>, and refines at <code>1280x704</code> with official distilled <code>ManualSigmas</code>.</p>
+          <h3>SeedVR2 1080p &amp; 2K Upscaling</h3>
+          <p>Native ComfyUI core <code>SeedVR2 3B FP8</code> (<code>1080p</code> on 8 GB+ GPUs) and <code>SeedVR2 7B Sharp FP8</code> (<code>2K / 2560x1440</code> on 16-24 GB+ GPUs) after <code>POST /free</code> VRAM eviction while preserving synchronized AAC audio.</p>
         </div>
         <div class="feature-box">
-          <h3>5 Visual Style Modes</h3>
-          <p>Switch cleanly between Live-Action Realism (RealVisXL V5.0 + optional 35mm grain), Anime / 2D, 3D Animation / CGI, Cartoon / Stylized, and zero-filter Custom / Raw.</p>
+          <h3>LTX-2.3 2-Stage HD + Camera LoRA</h3>
+          <p>Generates half-res joint audio-video latents, upscales 2x with <code>LTXVLatentUpsampler</code>, and adds directional zoom, pan, and tilt control via <code>camera-controls-ltx-2.3.safetensors</code>.</p>
         </div>
         <div class="feature-box">
-          <h3>3-Layer Camera Control</h3>
-          <p>Move from 24 Camera Motion LoRAs with verified trigger phrases to Three.js 6-DoF Uni3C 3D paths and ReCamMaster video-to-video re-filming.</p>
+          <h3>Wan 2.2 Dual-Expert MoE + 3D Paths</h3>
+          <p>Splits camera motion on HighNoise and fine texture on LowNoise with <code>ModelSamplingSD3(shift=5.0)</code>, 24 Camera Motion LoRAs, Three.js 6-DoF Uni3C 3D paths, and ReCamMaster V2V.</p>
         </div>
         <div class="feature-box">
-          <h3>24 fps MMAudio + Extend Shot</h3>
-          <p>Flushes video VRAM via <code>POST /free</code> before synthesizing 24 fps aligned Foley across every engine, and chains shots seamlessly with 1-click Extend Shot.</p>
+          <h3>5 Visual Styles + 24 fps MMAudio</h3>
+          <p>Switch cleanly between Live-Action Realism (RealVisXL V5.0 + optional 35mm grain), Anime / 2D, 3D CGI, Cartoon, and Custom / Raw, paired with 24 fps aligned MMAudio Foley across every engine.</p>
         </div>
         <div class="feature-box">
-          <h3>Ungated &amp; Process-Isolated</h3>
-          <p>All 57 models require zero accounts or API tokens, reject pickle formats, and communicate with GPL-3.0 ComfyUI strictly across loopback HTTP and WebSockets.</p>
+          <h3>1-Click Launch &amp; Remote GPU Connect</h3>
+          <p>Double-click <code>Start-RigSlate.bat</code> or run <code>./start-rigslate.sh</code> for automatic setup, skip Node/pnpm on prebuilt bundles, or pass <code>--remote-url</code> to render on a cloud / Colab GPU from under-8 GB laptops.</p>
         </div>
       </div>
     </section>
@@ -552,7 +552,7 @@
     <section id="vram-tiers" class="wrap">
       <h2>4-Tier GPU VRAM Execution Matrix</h2>
       <p class="section-lead">
-        RigSlate auto-probes your GPU (applying a 0.85 Windows WDDM headroom guard) and configures quantization, CPU text offload, block swapping, and decode-only tiled VAE automatically.
+        RigSlate auto-probes your GPU (applying a 0.85 Windows WDDM headroom guard) with unified <code>20 / 12 / 0 / 0</code> block swapping and decode-only tiled VAE. Laptops under 8 GB VRAM automatically get Mock Preview mode and 1-click Remote / Colab GPU Connect.
       </p>
       <div class="table-wrap">
         <table>
@@ -562,6 +562,7 @@
               <th>Effective VRAM</th>
               <th>Default Video Backbone</th>
               <th>Base Resolution</th>
+              <th>SeedVR2 Upscale</th>
               <th>Starter Pack</th>
             </tr>
           </thead>
@@ -571,6 +572,7 @@
               <td>8 to 10 GB</td>
               <td>Wan 2.2 TI2V 5B (GGUF Q4_K_M, 20-block swap)</td>
               <td><code>832x480</code></td>
+              <td><code>1080p</code> (3B FP8)</td>
               <td>~10.14 GB</td>
             </tr>
             <tr>
@@ -578,20 +580,23 @@
               <td>11 to 15 GB</td>
               <td>Wan 2.2 14B Dual-Expert MoE (GGUF Q5_K_M, 12-block swap)</td>
               <td><code>832x480</code></td>
+              <td><code>1080p</code> (3B FP8)</td>
               <td>~29.21 GB</td>
             </tr>
             <tr>
               <td><code>tier_std_16g</code></td>
               <td>16 to 20 GB</td>
-              <td>Wan 2.2 14B Dual-Expert MoE (FP8) + LTX-2.3 2-Stage HD</td>
+              <td>Wan 2.2 14B Dual-Expert MoE (FP8, 0-block swap) + LTX-2.3 HD</td>
               <td><code>1280x720</code> / <code>1280x704</code></td>
+              <td><code>1080p</code> / <code>2K</code> (3B / 7B FP8)</td>
               <td>~39.30 GB</td>
             </tr>
             <tr>
               <td><code>tier_pro_24g</code></td>
               <td>24 GB+</td>
-              <td>Wan 2.2 14B Dual-Expert MoE (FP8) + LTX-2.3 HD + Uni3C</td>
-              <td><code>1280x720</code>+ (optional 2x)</td>
+              <td>Wan 2.2 14B Dual-Expert MoE (FP8, 0-block swap) + LTX-2.3 HD + Uni3C</td>
+              <td><code>1280x720</code> / <code>1280x704</code></td>
+              <td><code>1080p</code> / <code>2K</code> (3B / 7B FP8)</td>
               <td>~41.37 GB</td>
             </tr>
           </tbody>
@@ -600,32 +605,33 @@
     </section>
 
     <section id="quick-start" class="wrap">
-      <h2>Quick Start on 127.0.0.1:8420</h2>
+      <h2>1-Click Quick Start on 127.0.0.1:8420</h2>
       <p class="section-lead">
-        Launch locally in minutes with native installers, NVIDIA Docker Compose, or zero-GPU mock mode.
+        Launch in one step with automatic prerequisite setup, zero Node.js required when using a prebuilt web bundle, or connect directly to a Remote / Colab GPU.
       </p>
       <div class="install-grid">
         <div class="install-card">
-          <h3>Linux / macOS</h3>
+          <h3>Windows (1-Click Launcher)</h3>
           <pre>git clone https://github.com/demondevx/RigSlate.git
 cd RigSlate
-bash scripts/install.sh
-python scripts/rigslate.py start</pre>
+Start-RigSlate.bat</pre>
         </div>
         <div class="install-card">
-          <h3>Windows</h3>
+          <h3>Linux / macOS (1-Click Launcher)</h3>
           <pre>git clone https://github.com/demondevx/RigSlate.git
 cd RigSlate
-scripts\install.bat
-python scripts\rigslate.py start</pre>
+./start-rigslate.sh</pre>
         </div>
         <div class="install-card">
-          <h3>Docker Compose (NVIDIA GPU)</h3>
-          <pre>docker compose -f docker/docker-compose.yml up</pre>
+          <h3>Remote / Colab GPU Connect</h3>
+          <pre>./start-rigslate.sh \
+  --remote-url https://your-colab-comfyui-url</pre>
         </div>
         <div class="install-card">
-          <h3>Zero-GPU Mock Preview</h3>
-          <pre>docker compose -f docker/docker-compose.yml \
+          <h3>Docker Compose (GPU or Zero-GPU Mock)</h3>
+          <pre>docker compose -f docker/docker-compose.yml up
+# Or zero-GPU mock preview:
+docker compose -f docker/docker-compose.yml \
   --profile mock up server-mock</pre>
         </div>
       </div>
@@ -636,19 +642,23 @@ python scripts\rigslate.py start</pre>
       <div class="faq-list">
         <details open>
           <summary>Does RigSlate require paid API keys, cloud accounts, or gated Hugging Face tokens?</summary>
-          <p>No. Every one of the 57 models in <code>registry/models.json</code> is ungated (<code>requires_auth: false</code>), uses safe <code>.safetensors</code> or <code>.gguf</code> serialization, and verifies exact 64-character SHA-256 digests locally before loading.</p>
+          <p>No. Every one of the 61 models in <code>registry/models.json</code> is ungated (<code>requires_auth: false</code>), uses safe <code>.safetensors</code> or <code>.gguf</code> serialization, and verifies exact 64-character SHA-256 digests locally before loading.</p>
         </details>
         <details>
-          <summary>Can I create both realistic live-action clips and 2D anime or 3D stylized videos?</summary>
-          <p>Yes. RigSlate never locks you into a single aesthetic. Choose from <code>Live-Action Realism</code> (paired with ungated RealVisXL V5.0 and optional subtle 35mm film grain), <code>Anime / 2D</code>, <code>3D Animation / CGI</code>, <code>Cartoon / Stylized</code>, or <code>Custom / Raw</code> with zero hidden style prompts or negative terms.</p>
+          <summary>How does the 1-Prompt Prompt-to-Film Director handle multi-shot sequences up to 3 minutes?</summary>
+          <p>Enter a single story prompt and pick <code>10s</code>, <code>30s</code>, <code>1 min</code>, or <code>3 min</code> (up to 36 shots). RigSlate generates an editable shot-by-shot storyboard with calibrated per-tier render ETAs, alternates fresh PuLID/FaceID character cuts with CIELAB-anchored last-frame continuations, resumes cleanly from SQLite if interrupted, and exports a <code>-18 LUFS</code> loudness-normalized Final Film MP4.</p>
         </details>
         <details>
-          <summary>How do MMAudio and LTX-2.3 keep audio synchronized without hitting VRAM limits?</summary>
-          <p>For MMAudio, RigSlate flushes video weights via <code>POST /free</code>, smoothly pre-conditions the clip to 24 fps, matches exact probed video duration, and synthesizes frame-aligned Foley on a clean GPU heap. For LTX-2.3, RigSlate runs the official 2-stage <code>ManualSigmas</code> + <code>SamplerCustomAdvanced</code> joint audio-video pipeline.</p>
+          <summary>Can I use RigSlate on a laptop with less than 8 GB VRAM or no NVIDIA GPU?</summary>
+          <p>Yes. RigSlate detects GPUs under 8 GB VRAM automatically, displays clear guidance, and lets you explore immediately in zero-GPU Mock Preview mode or connect to a cloud / Google Colab ComfyUI GPU in one step with <code>--remote-url</code> or Studio Settings.</p>
+        </details>
+        <details>
+          <summary>How do SeedVR2 1080p/2K upscaling, MMAudio, and LTX-2.3 stay within VRAM and keep audio synced?</summary>
+          <p>RigSlate evicts GPU memory via <code>POST /free</code> between video diffusion, 24 fps MMAudio Foley synthesis, and SeedVR2 temporal upscaling (<code>3B FP8</code> for 1080p on 8 GB+ GPUs, <code>7B Sharp FP8</code> for 2K on 16-24 GB+ GPUs), then re-muxes and verifies the synchronized AAC audio track automatically.</p>
         </details>
         <details>
           <summary>How does RigSlate maintain MIT licensing alongside ComfyUI?</summary>
-          <p>All RigSlate application code is MIT-licensed and never imports or vendors GPL-3.0 ComfyUI or FFmpeg libraries. External runtimes execute in separate processes or containers over loopback HTTP/WebSocket and CLI subprocess boundaries.</p>
+          <p>All RigSlate application code is MIT-licensed and never imports or vendors GPL-3.0 ComfyUI or FFmpeg libraries. External runtimes execute in separate processes or containers over HTTP/WebSocket and CLI subprocess boundaries.</p>
         </details>
       </div>
     </section>
@@ -656,9 +666,10 @@ python scripts\rigslate.py start</pre>
 
   <footer>
     <div class="wrap footer-row">
-      <span>RigSlate v0.1.0 | Released under the MIT License</span>
+      <span>RigSlate v0.2.0 | Released under the MIT License</span>
       <span>
         <a href="https://github.com/demondevx/RigSlate">GitHub Repository</a> &middot;
+        <a href="https://github.com/demondevx/RigSlate/blob/main/CHANGELOG.md">Changelog</a> &middot;
         <a href="https://github.com/demondevx/RigSlate/blob/main/docs/HARDWARE_TUNING.md">Hardware Tuning</a> &middot;
         <a href="https://github.com/demondevx/RigSlate/blob/main/docs/CUSTOM_LORAS.md">Custom LoRAs</a> &middot;
         <a href="https://github.com/demondevx/RigSlate/blob/main/docs/TROUBLESHOOTING.md">Troubleshooting</a> &middot;

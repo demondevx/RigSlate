@@ -7,17 +7,17 @@
 
 # Local Development Guide
 
-This guide covers prerequisites, running RigSlate locally in zero-GPU mock mode, executing backend and frontend verification checks, managing the SQLite database with Alembic, and maintaining licensing boundaries during development.
+This guide covers prerequisites, one-click launchers and prebuilt static web bundles, running RigSlate locally in zero-GPU mock mode or against a Remote/Colab ComfyUI GPU, executing backend and frontend verification checks, managing SQLite crash-restart recovery and Alembic migrations, and maintaining licensing boundaries during development.
 
 ## Prerequisites
 
-Install the following tools before setting up the repository:
+Install the following tools before developing from source:
 
 - **Python 3.11+** (3.12 is used in CI; required by `apps/server/pyproject.toml`).
 - **uv** for Python virtual environment and lockfile management (`apps/server/uv.lock`).
-- **Node.js 22+** for the React and Vite frontend toolchain.
+- **Node.js 22+** for the React and Vite frontend toolchain (not required for end users running a prebuilt `apps/web/dist` bundle).
 - **pnpm** (v10 recommended) for workspace package management (`pnpm-workspace.yaml`).
-- **ffmpeg** and **ffprobe** available on `PATH` for media probing, aspect-ratio cropping, H.264 MP4 muxing with `+faststart`, poster thumbnail extraction, and timeline concatenation.
+- **ffmpeg** and **ffprobe** available on `PATH` for media probing, aspect-ratio cropping, H.264 MP4 muxing with `+faststart`, poster thumbnail extraction, and loudness-normalized timeline concatenation.
 
 Verify tool availability:
 
@@ -30,7 +30,29 @@ ffmpeg -version
 ffprobe -version
 ```
 
-## Installing Dependencies
+## One-Click Launchers and Prebuilt Web Bundle Mode
+
+RigSlate ships two root launchers that automate setup, environment detection, and single-port browser startup on `http://127.0.0.1:8420`:
+
+- **Windows:** `Start-RigSlate.bat` (auto-installs missing `uv`, Python 3.12, `git`, `ffmpeg`/`ffprobe`, and Node.js/pnpm when building from source via `winget` and official `uv` installer, refreshing `PATH` automatically).
+- **Linux / macOS:** `./start-rigslate.sh` (runs `scripts/install.sh -y` automatically on first launch and prints exact OS package commands when `git` or `ffmpeg` are absent).
+
+Both launchers support the same CLI flags and quote all paths safely so directories containing spaces or parentheses work cleanly:
+
+| Flag | Behavior |
+| :--- | :--- |
+| `--mock` | Start RigSlate in zero-GPU Mock Preview mode. |
+| `--comfyui` | Start with local ComfyUI (managed if installed at `~/.rigslate/engine/ComfyUI`, otherwise attaches to `http://127.0.0.1:8188`). |
+| `--remote-url <url>` | Connect to a Remote or Google Colab ComfyUI endpoint (`--engine comfyui --engine-url <url> --allow-lan`, with `managed_engine=false`). |
+| `--port <port>` | Bind the local RigSlate server to a custom loopback port (default: `8420`). |
+| `--no-browser` | Start the server without auto-opening a browser tab. |
+| `-h`, `--help` | Print usage help and exit. |
+
+### Prebuilt `apps/web/dist` Bundle Behavior
+
+When `apps/web/dist/index.html` is already present (for example, from a prebuilt `v0.2.0` release archive or after running `pnpm --dir apps/web build`), `scripts/install.bat`, `scripts/install.sh`, `Start-RigSlate.bat`, and `./start-rigslate.sh` detect the prebuilt frontend and **skip Node.js and pnpm installation and builds completely**. FastAPI serves the static assets directly on port `8420`.
+
+## Installing Dependencies (From Source)
 
 From the repository root, install backend runtime and development dependencies into `apps/server/.venv`:
 
@@ -38,15 +60,15 @@ From the repository root, install backend runtime and development dependencies i
 uv sync --directory apps/server --dev
 ```
 
-Install frontend workspace dependencies:
+Install frontend workspace dependencies (pass `--config.minimum-release-age=0` on pnpm 10 to prevent registry cooldown blocks on newly published packages or lockfile refreshes, matching `scripts/install.*` and `.github/workflows/ci.yml`):
 
 ```bash
-pnpm install
+pnpm install --config.minimum-release-age=0
 ```
 
 ## Running the Zero-GPU Mock Harness
 
-Mock mode runs the FastAPI control plane against `MockEngineAdapter`, simulating step progress, preview frames, sample MP4 outputs, and configurable failure paths without a CUDA GPU or a ComfyUI installation.
+Mock mode runs the FastAPI control plane against `MockEngineAdapter`, simulating step progress, preview frames, sample MP4 outputs, Prompt-to-Film Director runs, SeedVR2 upscaling stages, and configurable failure paths without a CUDA GPU or a ComfyUI installation.
 
 Start the backend control plane in terminal 1:
 
@@ -87,33 +109,34 @@ Server configuration is loaded from environment variables prefixed with `RIGSLAT
 | `RIGSLATE_ENGINE` | `mock` | Inference adapter mode: `mock` or `comfyui`. |
 | `RIGSLATE_HOST` | `127.0.0.1` | Bind address for the FastAPI server. |
 | `RIGSLATE_PORT` | `8420` | TCP port for the FastAPI server. |
-| `RIGSLATE_ENGINE_URL` | `http://127.0.0.1:8188` | ComfyUI loopback URL when `RIGSLATE_ENGINE=comfyui`. |
+| `RIGSLATE_ENGINE_URL` | `http://127.0.0.1:8188` | ComfyUI loopback or remote URL when `RIGSLATE_ENGINE=comfyui`. |
 | `RIGSLATE_HOME_DIR` | `~/.rigslate` | Root directory for local database, config, logs, projects, and model cache. |
 | `RIGSLATE_DB_PATH` | `~/.rigslate/rigslate.db` | Explicit SQLite database file path override. |
 | `RIGSLATE_PROJECTS_ROOT` | `~/.rigslate/projects` | Root directory for project media and take sidecars. |
 | `RIGSLATE_MODELS_DIR` | `~/.rigslate/models` | Shared directory for local `.safetensors` and `.gguf` weights. |
-| `RIGSLATE_MANAGED_ENGINE` | `false` | When `true`, starts and manages a local ComfyUI child process. |
+| `RIGSLATE_MANAGED_ENGINE` | `false` | When `true`, starts and manages a local ComfyUI child process on loopback. |
 | `RIGSLATE_HARDWARE_TIER_OVERRIDE` | unset | Forces a hardware profile (`tier_low_8g`, `tier_mid_12g`, `tier_std_16g`, `tier_pro_24g`). |
-| `RIGSLATE_ALLOW_LAN_HOST` | `false` | Must be `true` to opt in to non-loopback host binding. |
+| `RIGSLATE_ALLOW_LAN_HOST` | `false` | Must be `true` to opt in to non-loopback FastAPI host binding. |
+| `RIGSLATE_ALLOW_LAN_ENGINE` | `false` | Must be `true` (or pass `--remote-url` / `--allow-lan`) to connect to a Remote, Colab, or LAN ComfyUI URL. |
 | `RIGSLATE_MOCK_STEP_DELAY_SEC` | `0.05` | Delay in seconds per simulated sampling step in mock mode. |
 
 ## Verification Checks
 
-Run all backend and frontend checks before opening a pull request. These match the checks enforced in `.github/workflows/ci.yml`.
+Run all backend and frontend checks before opening a pull request. These match the checks enforced in `.github/workflows/ci.yml` (which runs on Node 24-ready GitHub Actions runtimes: `actions/checkout@v7`, `actions/setup-node@v7`, `pnpm/action-setup@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, and `astral-sh/setup-uv@v10`).
 
 ### Backend (`apps/server`)
 
 ```bash
-# Lint (ruff, line length 100)
-uv run --directory apps/server ruff check .
+# Lint (ruff, line length 100) across server, tests, and scripts
+uv run --directory apps/server ruff check . ../../tests ../../scripts/rigslate.py ../../scripts/generate_preset_previews.py
 
 # Format verification (use without --check to apply formatting)
 uv run --directory apps/server ruff format --check .
 
-# Strict static type checking (mypy --strict)
-uv run --directory apps/server mypy --strict rigslate_server
+# Strict static type checking (mypy)
+uv run --directory apps/server mypy rigslate_server ../../tests/gpu_smoke/gpu_smoke_runner.py
 
-# Unit and mock-engine integration tests (366 tests across tests/unit and tests/integration)
+# Unit and mock-engine integration test suite across tests/unit and tests/integration
 uv run --directory apps/server pytest
 ```
 
@@ -128,21 +151,27 @@ pnpm --dir apps/web typecheck
 # ESLint check on apps/web/src
 pnpm --dir apps/web lint
 
-# Vitest suite (74 tests across 7 test files)
+# Vitest component, store, and API test suite
 pnpm --dir apps/web test
 
 # Production bundle build (tsc --noEmit && vite build)
 pnpm --dir apps/web build
 ```
 
-## SQLite Database and Alembic Migrations
+### Installer and Launcher Syntax Checks (Linux / macOS)
+
+```bash
+bash -n start-rigslate.sh && bash -n scripts/install.sh && bash scripts/install.sh --dry-run
+```
+
+## SQLite Database, Crash-Restart Resume, and Alembic Migrations
 
 ### Storage Location and Mode
 
 By default, RigSlate stores its SQLite database at `~/.rigslate/rigslate.db`. Connections run with:
 
 - `PRAGMA journal_mode = WAL;` for concurrent reads during background queue writes.
-- `PRAGMA foreign_keys = ON;` to enforce cascade and reference integrity across `projects`, `assets`, `shots`, `takes`, and `installed_models`.
+- `PRAGMA foreign_keys = ON;` to enforce cascade and reference integrity across `projects`, `assets`, `shots`, `takes`, `film_jobs`, and `installed_models`.
 
 Alongside `rigslate.db`, the server maintains the following directories under `~/.rigslate/` (or `RIGSLATE_HOME_DIR`):
 
@@ -154,6 +183,14 @@ Alongside `rigslate.db`, the server maintains the following directories under `~
   projects/         Per-project inputs, rendered takes, thumbnails, sidecars, and exports
   models/           Local weight cache (checkpoints, diffusion_models, loras, vae, text_encoders, clip_vision, upscale_models, latent_upscale_models, mmaudio, .downloads)
 ```
+
+### SQLite Crash-Restart Resume Behavior
+
+`RenderQueueWorker` reconciles interrupted work automatically during server startup (`_reconcile_and_start_loop` in `apps/server/rigslate_server/queue/worker.py`):
+
+1. **`reconcile_interrupted_takes()`:** Finds any take stuck in `preparing`, `running`, or `postprocessing` after an abrupt process exit, resets it to `queued`, clears `started_at`, stamps `crash_recovered: true` in `resolved_params_json`, and emits `job.state_changed`.
+2. **`reconcile_interrupted_film_jobs()`:** Finds any active Prompt-to-Film job interrupted mid-sequence, resets it cleanly to `queued`, and emits `film.recovered`.
+3. **Zero-duplication resume:** When the worker resumes a film job, it skips beats that already have a completed take and reuses valid start-frame assets already generated on disk before rendering remaining shots and exporting the final `-18 LUFS` film MP4.
 
 ### Alembic Migration Workflow
 
@@ -186,5 +223,5 @@ Notes for SQLite migrations:
 ## Licensing Boundary Notes
 
 - **MIT application code:** All source files in this repository (`apps/web`, `apps/server`, `engine/workflows`, `registry`, and `scripts`) are licensed under the MIT License (`LICENSE`).
-- **Out-of-process ComfyUI boundary (GPL-3.0):** ComfyUI is licensed under GPL-3.0. Do not copy, vendor, or statically import ComfyUI source files into this repository. Install ComfyUI in a separate runtime directory (such as `~/.rigslate/engine/ComfyUI` or an isolated container). RigSlate communicates with ComfyUI exclusively over loopback HTTP and WebSocket APIs (`http://127.0.0.1:8188` by default) and shares cached model paths via `--extra-model-paths-config`.
+- **Out-of-process ComfyUI boundary (GPL-3.0):** ComfyUI is licensed under GPL-3.0. Do not copy, vendor, or statically import ComfyUI source files into this repository. Install ComfyUI in a separate runtime directory (such as `~/.rigslate/engine/ComfyUI` or an isolated container). RigSlate communicates with ComfyUI exclusively over loopback or opt-in remote HTTP and WebSocket APIs (`http://127.0.0.1:8188` by default) and shares cached model paths via `--extra-model-paths-config`.
 - **Model weight hygiene:** Never commit model binaries or LoRAs to Git. Only `.safetensors` and `.gguf` weights are permitted (pickle-based `.ckpt`, `.pt`, and `.bin` formats are rejected). Every entry added to `registry/models.json` must include its upstream license identifier, source URL, and SHA-256 checksum.

@@ -2077,7 +2077,6 @@ async def _probe_reel_clip_audio_plans(
     for path, info in results:
         probed_cache[path] = info
 
-    min_frame_sec = 1.0 / target_fps
     plans: list[_ClipAudioPlan] = []
     for clip in clips:
         has_a, can_norm, probed_sec = probed_cache[clip.source_path]
@@ -2092,7 +2091,8 @@ async def _probe_reel_clip_audio_plans(
 
         bound_end = end_sec if (clip.trim_out_ms is not None or probed_sec is not None) else None
         raw_trimmed_sec = max(0.1, end_sec - start_sec)
-        snapped_dur = max(min_frame_sec, round(raw_trimmed_sec * target_fps) / target_fps)
+        snapped_frames = max(1, math.floor(raw_trimmed_sec * target_fps + 1e-6))
+        snapped_dur = snapped_frames / target_fps
         plans.append(
             _ClipAudioPlan(
                 has_audio=has_a,
@@ -2134,61 +2134,64 @@ def _build_reel_batch_filter_complex(
             f"setsar=1,fps={target_fps},format=yuv420p[v{local_idx}]"
         )
 
-    concat_v_inputs = "".join(f"[v{idx}]" for idx in range(batch_count))
-    clip_filters.append(f"{concat_v_inputs}concat=n={batch_count}:v=1:a=0[vout]")
+    if batch_audio_plans is None:
+        concat_v_inputs = "".join(f"[v{idx}]" for idx in range(batch_count))
+        clip_filters.append(f"{concat_v_inputs}concat=n={batch_count}:v=1:a=0[vout]")
+        return ";".join(clip_filters)
 
-    if batch_audio_plans is not None:
-        for local_idx, (clip, plan) in enumerate(zip(batch_clips, batch_audio_plans, strict=True)):
-            global_idx = global_start_index + local_idx
-            start_sec = clip.trim_in_ms / 1000.0
-            if plan.has_audio:
-                if plan.bound_end_sec is not None and plan.bound_end_sec > start_sec:
-                    atrim_expr = f"atrim=start={start_sec:.4f}:end={plan.bound_end_sec:.4f}"
-                else:
-                    atrim_expr = f"atrim=start={start_sec:.4f}"
-                audio_chain = (
-                    f"[{local_idx}:a]{atrim_expr},asetpts=PTS-STARTPTS,"
+    for local_idx, (clip, plan) in enumerate(zip(batch_clips, batch_audio_plans, strict=True)):
+        global_idx = global_start_index + local_idx
+        start_sec = clip.trim_in_ms / 1000.0
+        if plan.has_audio:
+            if plan.bound_end_sec is not None and plan.bound_end_sec > start_sec:
+                atrim_expr = f"atrim=start={start_sec:.4f}:end={plan.bound_end_sec:.4f}"
+            else:
+                atrim_expr = f"atrim=start={start_sec:.4f}"
+            audio_chain = (
+                f"[{local_idx}:a]{atrim_expr},asetpts=PTS-STARTPTS,"
+                "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
+            )
+            if normalize_loudness and plan.can_normalize:
+                audio_chain += (
+                    ",loudnorm=I=-18:TP=-1.5:LRA=11,"
                     "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
                 )
-                if normalize_loudness and plan.can_normalize:
-                    audio_chain += (
-                        ",loudnorm=I=-18:TP=-1.5:LRA=11,"
-                        "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
-                    )
-                audio_chain += (
-                    f",apad=whole_dur={plan.snapped_dur_sec:.4f},"
-                    f"atrim=0:{plan.snapped_dur_sec:.4f},"
-                    "asetpts=PTS-STARTPTS"
-                )
-            else:
-                audio_chain = (
-                    f"anullsrc=r=48000:cl=stereo,atrim=duration={plan.snapped_dur_sec:.4f},"
-                    "asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo"
-                )
-
-            if audio_crossfade_ms > 0 and total_clip_count > 1:
-                half_fade_sec = round(
-                    min(audio_crossfade_ms / 2000.0, 0.35 * plan.snapped_dur_sec),
-                    4,
-                )
-                if half_fade_sec >= 0.005:
-                    if global_idx > 0:
-                        audio_chain += f",afade=t=in:st=0:d={half_fade_sec:.4f}:curve=tri"
-                    if global_idx < total_clip_count - 1:
-                        fade_out_start = max(0.0, plan.snapped_dur_sec - half_fade_sec)
-                        audio_chain += (
-                            f",afade=t=out:st={fade_out_start:.4f}:d={half_fade_sec:.4f}:curve=tri"
-                        )
-
-            clip_filters.append(f"{audio_chain}[a{local_idx}]")
-
-        if batch_count == 1:
-            clip_filters.append("[a0]apad,asetpts=PTS-STARTPTS[aout]")
-        else:
-            concat_a_inputs = "".join(f"[a{idx}]" for idx in range(batch_count))
-            clip_filters.append(
-                f"{concat_a_inputs}concat=n={batch_count}:v=0:a=1,apad,asetpts=PTS-STARTPTS[aout]"
+            audio_chain += (
+                f",apad=whole_dur={plan.snapped_dur_sec:.4f},"
+                f"atrim=0:{plan.snapped_dur_sec:.4f},"
+                "asetpts=PTS-STARTPTS"
             )
+        else:
+            audio_chain = (
+                f"anullsrc=r=48000:cl=stereo,atrim=duration={plan.snapped_dur_sec:.4f},"
+                "asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo"
+            )
+
+        if audio_crossfade_ms > 0 and total_clip_count > 1:
+            half_fade_sec = round(
+                min(audio_crossfade_ms / 2000.0, 0.35 * plan.snapped_dur_sec),
+                4,
+            )
+            if half_fade_sec >= 0.005:
+                if global_idx > 0:
+                    audio_chain += f",afade=t=in:st=0:d={half_fade_sec:.4f}:curve=tri"
+                if global_idx < total_clip_count - 1:
+                    fade_out_start = max(0.0, plan.snapped_dur_sec - half_fade_sec)
+                    audio_chain += (
+                        f",afade=t=out:st={fade_out_start:.4f}:d={half_fade_sec:.4f}:curve=tri"
+                    )
+
+        clip_filters.append(f"{audio_chain}[a{local_idx}]")
+
+    # Use a single interleaved concat=n=N:v=1:a=1 filter so video and audio advance in
+    # lockstep across clips and never trigger FFmpeg 6.x separate-branch filter queue ENOSPC.
+    if batch_count == 1:
+        clip_filters.append("[v0]null[vout]")
+        clip_filters.append("[a0]asetpts=PTS-STARTPTS[aout]")
+    else:
+        concat_av_inputs = "".join(f"[v{idx}][a{idx}]" for idx in range(batch_count))
+        clip_filters.append(f"{concat_av_inputs}concat=n={batch_count}:v=1:a=1[vout][aout_raw]")
+        clip_filters.append("[aout_raw]asetpts=PTS-STARTPTS[aout]")
 
     return ";".join(clip_filters)
 
@@ -2215,6 +2218,65 @@ async def _run_reel_ffmpeg_cmd(cmd: list[str], expected_output: Path) -> None:
 def _write_concat_list_sync(list_path: Path, chunk_paths: list[Path]) -> None:
     content = "\n".join(_escape_concat_demuxer_path(path) for path in chunk_paths) + "\n"
     list_path.write_text(content, encoding="utf-8")
+
+
+async def _align_reel_av_if_needed(
+    *,
+    ffmpeg_bin: str,
+    mp4_path: Path,
+    include_audio_track: bool,
+) -> None:
+    """Trim or pad reel audio to exact probed video duration when AAC framing exceeds 25 ms."""
+    if not include_audio_track:
+        return
+    av_sync = await probe_av_sync(mp4_path)
+    delta_ms = av_sync.get("av_sync_delta_ms")
+    video_dur = _parse_optional_positive_float(av_sync.get("video_duration_sec"))
+    if (
+        video_dur is None
+        or not isinstance(delta_ms, (int, float))
+        or isinstance(delta_ms, bool)
+        or float(delta_ms) <= 25.0
+    ):
+        return
+
+    aligned_tmp = mp4_path.with_name(f"{mp4_path.stem}.aligned.mp4")
+    try:
+        cmd: list[str] = [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(mp4_path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0",
+            "-c:v",
+            "copy",
+            "-af",
+            f"apad=whole_dur={video_dur:.6f},atrim=0:{video_dur:.6f},asetpts=PTS-STARTPTS",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-t",
+            f"{video_dur:.6f}",
+            "-movflags",
+            "+faststart",
+            str(aligned_tmp),
+        ]
+        await _run_reel_ffmpeg_cmd(cmd, aligned_tmp)
+        await asyncio.to_thread(os.replace, aligned_tmp, mp4_path)
+    except BaseException:
+        await asyncio.to_thread(_unlink_quietly, aligned_tmp)
+        raise
 
 
 async def export_rough_cut_reel(
@@ -2556,6 +2618,11 @@ async def export_rough_cut_reel(
             )
             await _run_reel_ffmpeg_cmd(stitch_cmd, tmp_path)
 
+        await _align_reel_av_if_needed(
+            ffmpeg_bin=ffmpeg_bin,
+            mp4_path=tmp_path,
+            include_audio_track=include_audio_track,
+        )
         await asyncio.to_thread(os.replace, tmp_path, dest_mp4)
     except BaseException:
         await asyncio.to_thread(_unlink_quietly, tmp_path)
