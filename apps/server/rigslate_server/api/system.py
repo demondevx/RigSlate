@@ -196,17 +196,14 @@ async def update_system_settings(
             payload.engine_url,
             allow_lan=next_allow_lan,
         )
-        if (
-            next_allow_lan
-            and payload.managed_engine is None
-            and not is_loopback_engine_url(next_engine_url)
-        ):
-            next_managed_engine = False
     elif payload.allow_lan_engine is not None:
         next_engine_url = validate_engine_url(
             next_engine_url,
             allow_lan=next_allow_lan,
         )
+
+    if not is_loopback_engine_url(next_engine_url):
+        next_managed_engine = False
 
     if payload.projects_root is not None:
         next_projects_root = await asyncio.to_thread(

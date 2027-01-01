@@ -417,7 +417,7 @@ class ComfyUISupervisor:
         if self._http_client is not None:
             response = await self._http_client.get(url, timeout=timeout_sec)
         else:
-            async with httpx.AsyncClient(timeout=timeout_sec) as client:
+            async with httpx.AsyncClient(timeout=timeout_sec, trust_env=False) as client:
                 response = await client.get(url)
         response.raise_for_status()
         payload: Any = response.json()

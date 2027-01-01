@@ -1589,6 +1589,9 @@ export function PromptToFilmModal({
                             const nextVal = event.target.value;
                             if (isDirectorEngine(nextVal)) {
                               setEngineBackend(nextVal);
+                              if (nextVal !== "ltx_i2v" && audioMode === "ltx_native") {
+                                setAudioMode("mmaudio");
+                              }
                             }
                           }}
                           className={NATIVE_SELECT_CLASSES}
