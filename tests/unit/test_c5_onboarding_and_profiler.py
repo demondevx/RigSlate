@@ -722,7 +722,7 @@ def test_ci_workflow_pins_node24_actions_and_pnpm_minimum_release_age(repo_root:
     required_actions = {
         "actions/checkout": "actions/checkout@v7",
         "actions/setup-node": "actions/setup-node@v7",
-        "astral-sh/setup-uv": "astral-sh/setup-uv@v10",
+        "astral-sh/setup-uv": "astral-sh/setup-uv@v7",
         "pnpm/action-setup": "pnpm/action-setup@v6",
     }
     for action_prefix, expected_pin in required_actions.items():

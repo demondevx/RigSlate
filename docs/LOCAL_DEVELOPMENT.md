@@ -122,7 +122,7 @@ Server configuration is loaded from environment variables prefixed with `RIGSLAT
 
 ## Verification Checks
 
-Run all backend and frontend checks before opening a pull request. These match the checks enforced in `.github/workflows/ci.yml` (which runs on Node 24-ready GitHub Actions runtimes: `actions/checkout@v7`, `actions/setup-node@v7`, `pnpm/action-setup@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, and `astral-sh/setup-uv@v10`).
+Run all backend and frontend checks before opening a pull request. These match the checks enforced in `.github/workflows/ci.yml` (which runs on Node 24-ready GitHub Actions runtimes: `actions/checkout@v7`, `actions/setup-node@v7`, `pnpm/action-setup@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, and `astral-sh/setup-uv@v7`).
 
 ### Backend (`apps/server`)
 

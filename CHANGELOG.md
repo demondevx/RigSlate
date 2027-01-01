@@ -18,7 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 - **Unified Hardware Profiler and Workflow Compiler:** Aligned block-swap counts (`20 / 12 / 0 / 0` blocks) and draft/quality step schedules (`6/8`, `8/10`, `8/25`, `8/25`) across `profiler.py`, `workflow_compiler.py`, and [docs/HARDWARE_TUNING.md](docs/HARDWARE_TUNING.md).
-- **CI and Dependency Installation Resilience:** Upgraded GitHub Actions CI workflows to Node 24 action runtimes (`actions/checkout@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `pnpm/action-setup@v6`, `astral-sh/setup-uv@v10`) and standardized `pnpm install --config.minimum-release-age=0` across installers and CI.
+- **CI and Dependency Installation Resilience:** Upgraded GitHub Actions CI workflows to Node 24 action runtimes (`actions/checkout@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `pnpm/action-setup@v6`, `astral-sh/setup-uv@v7`) and standardized `pnpm install --config.minimum-release-age=0` across installers and CI.
 
 ## [0.1.0]
 
