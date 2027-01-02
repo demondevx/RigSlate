@@ -1,0 +1,222 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "Load Wan 2.2 14B FP8 High-Noise Expert Model"
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "type": "wan",
+      "device": "cpu"
+    },
+    "_meta": {
+      "title": "Load UMT5-XXL FP8 Text Encoder"
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "wan_2.1_vae.safetensors"
+    },
+    "_meta": {
+      "title": "Load Wan 3D VAE"
+    }
+  },
+  "5": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": ["1", 0],
+      "lora_name": "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+      "strength_model": 1.0
+    },
+    "_meta": {
+      "title": "LightX2V Step-Distillation LoRA (High-Noise)"
+    }
+  },
+  "6": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": ["5", 0],
+      "lora_name": "wan_cam_dolly_in_v1.safetensors",
+      "strength_model": 0.7
+    },
+    "_meta": {
+      "title": "Camera Motion LoRA (High-Noise)"
+    }
+  },
+  "21": {
+    "class_type": "ModelSamplingSD3",
+    "inputs": {
+      "model": ["6", 0],
+      "shift": 5.0
+    },
+    "_meta": {
+      "title": "ModelSamplingSD3 Shift (High-Noise)"
+    }
+  },
+  "22": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "Load Wan 2.2 14B FP8 Low-Noise Expert Model"
+    }
+  },
+  "23": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": ["22", 0],
+      "lora_name": "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+      "strength_model": 1.0
+    },
+    "_meta": {
+      "title": "LightX2V Step-Distillation LoRA (Low-Noise)"
+    }
+  },
+  "24": {
+    "class_type": "ModelSamplingSD3",
+    "inputs": {
+      "model": ["23", 0],
+      "shift": 5.0
+    },
+    "_meta": {
+      "title": "ModelSamplingSD3 Shift (Low-Noise)"
+    }
+  },
+  "7": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "start_frame.png",
+      "upload": "image"
+    },
+    "_meta": {
+      "title": "Load Start Frame Image"
+    }
+  },
+  "26": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "end_frame.png",
+      "upload": "image"
+    },
+    "_meta": {
+      "title": "Load End Frame Image"
+    }
+  },
+  "8": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["2", 0],
+      "text": "Smooth cinematic camera transition from start frame to end frame"
+    },
+    "_meta": {
+      "title": "Positive Prompt Conditioning"
+    }
+  },
+  "9": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["2", 0],
+      "text": "blurry, distorted, flickering, morphing, abrupt jump, low quality, artifacts"
+    },
+    "_meta": {
+      "title": "Negative Prompt Conditioning"
+    }
+  },
+  "10": {
+    "class_type": "WanFirstLastFrameToVideo",
+    "inputs": {
+      "positive": ["8", 0],
+      "negative": ["9", 0],
+      "vae": ["3", 0],
+      "width": 1280,
+      "height": 720,
+      "length": 81,
+      "batch_size": 1,
+      "start_image": ["7", 0],
+      "end_image": ["26", 0]
+    },
+    "_meta": {
+      "title": "Wan 2.2 First-Last-Frame-to-Video Conditioning"
+    }
+  },
+  "11": {
+    "class_type": "KSamplerAdvanced",
+    "inputs": {
+      "model": ["21", 0],
+      "add_noise": "enable",
+      "noise_seed": 42,
+      "steps": 8,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "positive": ["10", 0],
+      "negative": ["10", 1],
+      "latent_image": ["10", 2],
+      "start_at_step": 0,
+      "end_at_step": 4,
+      "return_with_leftover_noise": "enable"
+    },
+    "_meta": {
+      "title": "KSamplerAdvanced High-Noise Expert Pass (Steps 0-4)"
+    }
+  },
+  "25": {
+    "class_type": "KSamplerAdvanced",
+    "inputs": {
+      "model": ["24", 0],
+      "add_noise": "disable",
+      "noise_seed": 42,
+      "steps": 8,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "positive": ["10", 0],
+      "negative": ["10", 1],
+      "latent_image": ["11", 0],
+      "start_at_step": 4,
+      "end_at_step": 8,
+      "return_with_leftover_noise": "disable"
+    },
+    "_meta": {
+      "title": "KSamplerAdvanced Low-Noise Expert Pass (Steps 4-8)"
+    }
+  },
+  "12": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["25", 0],
+      "vae": ["3", 0]
+    },
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "13": {
+    "class_type": "VHS_VideoCombine",
+    "inputs": {
+      "images": ["12", 0],
+      "frame_rate": 16,
+      "loop_count": 0,
+      "filename_prefix": "rigslate_flf2v",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 18,
+      "save_metadata": true,
+      "pingpong": false,
+      "save_output": true
+    },
+    "_meta": {
+      "title": "Combine Video Frames (MP4)"
+    }
+  }
+}

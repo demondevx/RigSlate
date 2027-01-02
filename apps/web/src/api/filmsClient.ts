@@ -4,6 +4,7 @@ import type {
   AspectRatio,
   AudioCrossfadeMs,
   AudioMode,
+  DeliveryAspect,
   DurationSec,
   EngineBackend,
   FilmGenerateRequest,
@@ -12,12 +13,14 @@ import type {
   FilmPlanOut,
   FilmPlanRequest,
   HardwareTierId,
+  LutPreset,
   OutputResolution,
   PlannedShotBeat,
   PromptPolishRequest,
   PromptPolishResponse,
   StarterTemplateItem,
   StarterTemplatesResponse,
+  SubtitleMode,
   UpscaleEngine,
   VisualStyle,
 } from "../types/api";
@@ -41,6 +44,22 @@ const ENGINE_BACKENDS: readonly EngineBackend[] = [
   "ltx_i2v",
   "uni3c_3dcam",
   "recammaster_v2v",
+  "wan22_s2v",
+];
+const LUT_PRESETS: readonly LutPreset[] = [
+  "none",
+  "kodak_2383",
+  "teal_orange",
+  "dark_fantasy_cold",
+  "anime_vivid",
+  "cinema_noir",
+];
+const SUBTITLE_MODES: readonly SubtitleMode[] = ["off", "srt", "burn"];
+const DELIVERY_ASPECTS: readonly DeliveryAspect[] = [
+  "source",
+  "16:9",
+  "2.39:1",
+  "9:16",
 ];
 const HARDWARE_TIER_IDS: readonly HardwareTierId[] = [
   "tier_low_8g",
@@ -330,7 +349,7 @@ function decodePlannedShotBeat(raw: unknown): PlannedShotBeat {
 
 function decodeFilmPlanOut(raw: unknown): FilmPlanOut {
   const obj = requireRecord(raw, "FilmPlanOut");
-  return {
+  const result: FilmPlanOut = {
     title: readString(obj, "title", "FilmPlanOut"),
     prompt: readString(obj, "prompt", "FilmPlanOut"),
     visual_style: readEnum(obj, "visual_style", VISUAL_STYLES, "FilmPlanOut"),
@@ -394,11 +413,61 @@ function decodeFilmPlanOut(raw: unknown): FilmPlanOut {
       "FilmPlanOut.shots",
     ),
   };
+  if (obj["voiceover_script"] !== undefined) {
+    result.voiceover_script = readNullableString(
+      obj,
+      "voiceover_script",
+      "FilmPlanOut",
+    );
+  }
+  if (obj["voice_id"] !== undefined) {
+    result.voice_id = readStringWithDefault(
+      obj,
+      "voice_id",
+      "bm_george",
+      "FilmPlanOut",
+    );
+  }
+  if (obj["music_prompt"] !== undefined) {
+    result.music_prompt = readNullableString(
+      obj,
+      "music_prompt",
+      "FilmPlanOut",
+    );
+  }
+  if (obj["lut_preset"] !== undefined) {
+    result.lut_preset = readEnumWithDefault(
+      obj,
+      "lut_preset",
+      LUT_PRESETS,
+      "none",
+      "FilmPlanOut",
+    );
+  }
+  if (obj["subtitle_mode"] !== undefined) {
+    result.subtitle_mode = readEnumWithDefault(
+      obj,
+      "subtitle_mode",
+      SUBTITLE_MODES,
+      "off",
+      "FilmPlanOut",
+    );
+  }
+  if (obj["delivery_aspect"] !== undefined) {
+    result.delivery_aspect = readEnumWithDefault(
+      obj,
+      "delivery_aspect",
+      DELIVERY_ASPECTS,
+      "source",
+      "FilmPlanOut",
+    );
+  }
+  return result;
 }
 
 function decodeFilmJobOut(raw: unknown): FilmJobOut {
   const obj = requireRecord(raw, "FilmJobOut");
-  return {
+  const result: FilmJobOut = {
     id: readString(obj, "id", "FilmJobOut"),
     project_id: readString(obj, "project_id", "FilmJobOut"),
     title: readString(obj, "title", "FilmJobOut"),
@@ -488,6 +557,56 @@ function decodeFilmJobOut(raw: unknown): FilmJobOut {
     updated_at: readString(obj, "updated_at", "FilmJobOut"),
     completed_at: readNullableString(obj, "completed_at", "FilmJobOut"),
   };
+  if (obj["voiceover_script"] !== undefined) {
+    result.voiceover_script = readNullableString(
+      obj,
+      "voiceover_script",
+      "FilmJobOut",
+    );
+  }
+  if (obj["voice_id"] !== undefined) {
+    result.voice_id = readStringWithDefault(
+      obj,
+      "voice_id",
+      "bm_george",
+      "FilmJobOut",
+    );
+  }
+  if (obj["music_prompt"] !== undefined) {
+    result.music_prompt = readNullableString(
+      obj,
+      "music_prompt",
+      "FilmJobOut",
+    );
+  }
+  if (obj["lut_preset"] !== undefined) {
+    result.lut_preset = readEnumWithDefault(
+      obj,
+      "lut_preset",
+      LUT_PRESETS,
+      "none",
+      "FilmJobOut",
+    );
+  }
+  if (obj["subtitle_mode"] !== undefined) {
+    result.subtitle_mode = readEnumWithDefault(
+      obj,
+      "subtitle_mode",
+      SUBTITLE_MODES,
+      "off",
+      "FilmJobOut",
+    );
+  }
+  if (obj["delivery_aspect"] !== undefined) {
+    result.delivery_aspect = readEnumWithDefault(
+      obj,
+      "delivery_aspect",
+      DELIVERY_ASPECTS,
+      "source",
+      "FilmJobOut",
+    );
+  }
+  return result;
 }
 
 function decodePromptPolishResponse(raw: unknown): PromptPolishResponse {

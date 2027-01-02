@@ -38,7 +38,14 @@ PresetCategory = Literal[
     "stylized_lens",
 ]
 PresetReadiness = Literal["ready", "missing_lora", "missing_base_model"]
-EngineBackend = Literal["wan22_i2v", "wan21_i2v", "ltx_i2v", "uni3c_3dcam", "recammaster_v2v"]
+EngineBackend = Literal[
+    "wan22_i2v",
+    "wan21_i2v",
+    "ltx_i2v",
+    "uni3c_3dcam",
+    "recammaster_v2v",
+    "wan22_s2v",
+]
 StartFrameModelPreference = Literal["auto", "realvisxl_v5", "flux1_schnell", "sdxl_turbo"]
 VisualStyle = Literal[
     "live_action_realism",
@@ -71,6 +78,7 @@ LutPreset = Literal[
     "cinema_noir",
 ]
 VideoTransitionType = Literal["cut", "dissolve", "dip_to_black", "whip"]
+SubtitleMode = Literal["off", "srt", "burn"]
 DeliveryAspect = Literal["source", "16:9", "2.39:1", "9:16"]
 FramingMode = Literal["cover", "contain"]
 
@@ -117,6 +125,7 @@ class ShotParams(BaseModel):
     camera_trajectory: list[dict[str, Any]] | None = None
     source_video_asset_id: str | None = None
     character_ref_asset_ids: list[str] = Field(default_factory=list, max_length=3)
+    dialogue_audio_asset_id: str | None = None
     simulate_oom: bool = False
 
     @model_validator(mode="after")
@@ -163,6 +172,7 @@ class AssetOut(BaseModel):
 class ShotCreate(BaseModel):
     title: str = Field(min_length=1, max_length=140)
     start_frame_asset_id: str | None = None
+    end_frame_asset_id: str | None = None
     prompt: str = Field(default="", max_length=2000)
     negative_prompt: str = Field(default="", max_length=1000)
     preset_id: str = Field(default="dolly_push_in", min_length=3, max_length=48)
@@ -173,6 +183,8 @@ class ShotUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=140)
     sort_order: int | None = Field(default=None, ge=0)
     start_frame_asset_id: str | None = None
+    end_frame_asset_id: str | None = None
+    clear_end_frame: bool = False
     hero_take_id: str | None = None
     prompt: str | None = Field(default=None, max_length=2000)
     negative_prompt: str | None = Field(default=None, max_length=1000)
@@ -186,6 +198,7 @@ class ShotOut(BaseModel):
     title: str
     sort_order: int
     start_frame_asset_id: str | None = None
+    end_frame_asset_id: str | None = None
     anchor_frame_asset_id: str | None = None
     hero_take_id: str | None = None
     parent_shot_id: str | None = None
@@ -633,6 +646,12 @@ class FilmPlanRequest(BaseModel):
     engine_backend: EngineBackend = "wan22_i2v"
     character_ref_asset_ids: list[str] = Field(default_factory=list, max_length=3)
     tier_override: HardwareTierId | None = None
+    voiceover_script: str | None = Field(default=None, max_length=5000)
+    voice_id: str = Field(default="bm_george", min_length=1, max_length=64)
+    music_prompt: str | None = Field(default=None, max_length=1000)
+    lut_preset: LutPreset = "none"
+    subtitle_mode: SubtitleMode = "off"
+    delivery_aspect: DeliveryAspect = "source"
 
 
 class FilmPlanOut(BaseModel):
@@ -651,6 +670,12 @@ class FilmPlanOut(BaseModel):
     estimated_total_seconds: int
     estimated_minutes_label: str
     character_ref_asset_ids: list[str] = Field(default_factory=list)
+    voiceover_script: str | None = None
+    voice_id: str = "bm_george"
+    music_prompt: str | None = None
+    lut_preset: LutPreset = "none"
+    subtitle_mode: SubtitleMode = "off"
+    delivery_aspect: DeliveryAspect = "source"
     shots: list[PlannedShotBeat] = Field(default_factory=list)
 
 
@@ -672,6 +697,12 @@ class FilmJobOut(BaseModel):
     audio_crossfade_ms: AudioCrossfadeMs
     engine_backend: EngineBackend
     character_ref_asset_ids: list[str] = Field(default_factory=list)
+    voiceover_script: str | None = None
+    voice_id: str = "bm_george"
+    music_prompt: str | None = None
+    lut_preset: LutPreset = "none"
+    subtitle_mode: SubtitleMode = "off"
+    delivery_aspect: DeliveryAspect = "source"
     plan: list[PlannedShotBeat] = Field(default_factory=list)
     shot_ids: list[str] = Field(default_factory=list)
     status: FilmJobStatus

@@ -319,7 +319,7 @@ def test_seedvr2_workflow_template_13_nodes_and_manifest_alignment(repo_root: Pa
         )
 
     workflows = nodes_manifest["workflows"]
-    assert len(workflows) == 13
+    assert len(workflows) == 17
     assert SEEDVR2_TEMPLATE_NAME in workflows
     spec = workflows[SEEDVR2_TEMPLATE_NAME]
     assert spec["engine_backend"] == "upscale_seedvr2"

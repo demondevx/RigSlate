@@ -21,6 +21,10 @@ from rigslate_server.security import assert_within_root, validate_weight_filenam
 
 FP8_TEMPLATE_NAME = "wan22_i2v_fp8.json"
 GGUF_TEMPLATE_NAME = "wan22_i2v_gguf.json"
+FLF2V_FP8_TEMPLATE_NAME = "wan22_flf2v_fp8.json"
+FLF2V_GGUF_TEMPLATE_NAME = "wan22_flf2v_gguf.json"
+S2V_FP8_TEMPLATE_NAME = "wan22_s2v_fp8.json"
+S2V_GGUF_TEMPLATE_NAME = "wan22_s2v_gguf.json"
 WAN21_TEMPLATE_NAME = "wan21_i2v_fp8.json"
 LTX_TEMPLATE_NAME = "ltx_i2v_fast.json"
 MMAUDIO_TEMPLATE_NAME = "mmaudio_v2a.json"
@@ -194,13 +198,31 @@ RECAMMASTER_VAE_MODEL_ID = "wan21_vae_fp16"
 RECAMMASTER_VAE_FILENAME = "wan_2.1_vae.safetensors"
 RECAMMASTER_SIGNATURE_PREFIX = "recammaster:"
 
+S2V_BACKEND = "wan22_s2v"
+WAN22_S2V_FP8_MODEL_ID = "wan22_s2v_14b_fp8"
+WAN22_S2V_FP8_FILENAME = "wan2.2_s2v_14B_fp8_scaled.safetensors"
+WAN22_S2V_GGUF_MODEL_ID = "wan22_s2v_14b_q4_k_m"
+WAN22_S2V_GGUF_FILENAME = "Wan2.2-S2V-14B-Q4_K_M.gguf"
+WAV2VEC2_MODEL_ID = "wav2vec2_large_english_fp16"
+WAV2VEC2_FILENAME = "wav2vec2_large_english_fp16.safetensors"
+WAN22_S2V_SHIFT = 8.0
+WAN22_S2V_CFG = 5.5
+WAN22_S2V_FPS = 16
+WAN22_S2V_MAX_CHUNK_FRAMES = 77
+WAN22_S2V_DRAFT_STEPS = 12
+WAN22_S2V_STANDARD_STEPS = 20
+WAN22_S2V_HIGH_STEPS = 24
+WAN22_S2V_SIGNATURE_PREFIX = "wan22_s2v:"
+WAN22_FLF2V_DRAFT_STEPS = 8
+WAN22_FLF2V_QUALITY_STEPS = 12
+
 REALESRGAN_MODEL_ID = "realesrgan_x4plus"
 REALESRGAN_MODEL_FILENAME = "RealESRGAN_x4plus.safetensors"
 RIFE_MODEL_ID = "rife_v4"
 RIFE_MODEL_FILENAME = "rife_v4.26.safetensors"
 VALID_INTERPOLATE_FPS: frozenset[int] = frozenset({24, 48, 60})
 _VALID_ENGINE_BACKENDS: frozenset[str] = frozenset(
-    {"wan22_i2v", "wan21_i2v", "ltx_i2v", "uni3c_3dcam", "recammaster_v2v"}
+    {"wan22_i2v", "wan21_i2v", "ltx_i2v", "uni3c_3dcam", "recammaster_v2v", S2V_BACKEND}
 )
 DEFAULT_CAMERA_FOV_DEG = 37.8
 
@@ -320,6 +342,20 @@ _WAN_HIGH_DIMS: dict[str, tuple[int, int]] = {
     "9:16": (720, 1280),
     "1:1": (720, 720),
     "2.39:1": (1280, 544),
+}
+
+_S2V_HIGH_DIMS: dict[str, tuple[int, int]] = {
+    "1:1": (768, 768),
+    "16:9": (1024, 576),
+    "9:16": (576, 1024),
+    "2.39:1": (1024, 432),
+}
+
+_S2V_LOW_DIMS: dict[str, tuple[int, int]] = {
+    "1:1": (512, 512),
+    "16:9": (768, 432),
+    "9:16": (432, 768),
+    "2.39:1": (768, 320),
 }
 
 _LTX_LOW_DIMS: dict[str, tuple[int, int]] = {
@@ -1246,6 +1282,55 @@ def _resolve_upscale_engine(raw_value: Any) -> UpscaleEngine:
     )
 
 
+def resolve_s2v_dimensions(
+    *,
+    aspect_ratio: str | None,
+    tier: HardwareTierId,
+    raw_width: Any = None,
+    raw_height: Any = None,
+) -> tuple[int, int]:
+    """Resolve 16-stride Wan 2.2 S2V dimensions capped at 1024 (16G+) or 768 (8 to 12G)."""
+    is_high_tier = tier in {"tier_std_16g", "tier_pro_24g"}
+    max_dim = 1024 if is_high_tier else 768
+    default_square = (768, 768) if is_high_tier else (512, 512)
+
+    if (
+        isinstance(raw_width, int)
+        and not isinstance(raw_width, bool)
+        and isinstance(raw_height, int)
+        and not isinstance(raw_height, bool)
+        and raw_width > 0
+        and raw_height > 0
+    ):
+        scale = min(1.0, max_dim / max(raw_width, raw_height))
+        target_w = min(max_dim, snap_to_stride(round(raw_width * scale), 16))
+        target_h = min(max_dim, snap_to_stride(round(raw_height * scale), 16))
+        return (max(64, target_w), max(64, target_h))
+
+    if not isinstance(aspect_ratio, str) or not aspect_ratio.strip():
+        return default_square
+
+    cleaned = aspect_ratio.strip()
+    table = _S2V_HIGH_DIMS if is_high_tier else _S2V_LOW_DIMS
+    if cleaned in table:
+        return table[cleaned]
+
+    if ":" in cleaned:
+        w_part, _, h_part = cleaned.partition(":")
+        try:
+            ratio_w = float(w_part)
+            ratio_h = float(h_part)
+        except ValueError:
+            return default_square
+        if ratio_w > 0.0 and ratio_h > 0.0:
+            scale = max_dim / max(ratio_w, ratio_h)
+            snapped_w = min(max_dim, snap_to_stride(round(ratio_w * scale), 16))
+            snapped_h = min(max_dim, snap_to_stride(round(ratio_h * scale), 16))
+            return (max(64, snapped_w), max(64, snapped_h))
+
+    return default_square
+
+
 def _resolve_dimensions_for_tier(
     *,
     aspect_ratio: str,
@@ -1630,7 +1715,7 @@ def _resolve_audio_settings(
         )
 
     legacy_enable_audio = bool(params.get("enable_audio", False))
-    if legacy_enable_audio and audio_mode_str == "off":
+    if legacy_enable_audio and audio_mode_str == "off" and engine_backend != S2V_BACKEND:
         audio_mode_str = "ltx_native" if engine_backend == "ltx_i2v" else "mmaudio"
 
     if audio_mode_str == "ltx_native" and engine_backend != "ltx_i2v":
@@ -1964,6 +2049,10 @@ class WorkflowCompiler:
     """Compiles high-level RigSlate shot controls into parameterized ComfyUI API graphs."""
 
     WAN21_TEMPLATE_NAME: ClassVar[str] = WAN21_TEMPLATE_NAME
+    FLF2V_FP8_TEMPLATE_NAME: ClassVar[str] = FLF2V_FP8_TEMPLATE_NAME
+    FLF2V_GGUF_TEMPLATE_NAME: ClassVar[str] = FLF2V_GGUF_TEMPLATE_NAME
+    S2V_FP8_TEMPLATE_NAME: ClassVar[str] = S2V_FP8_TEMPLATE_NAME
+    S2V_GGUF_TEMPLATE_NAME: ClassVar[str] = S2V_GGUF_TEMPLATE_NAME
     LTX_TEMPLATE_NAME: ClassVar[str] = LTX_TEMPLATE_NAME
     MMAUDIO_TEMPLATE_NAME: ClassVar[str] = MMAUDIO_TEMPLATE_NAME
     ACESTEP15_TEMPLATE_NAME: ClassVar[str] = ACESTEP15_TEMPLATE_NAME
@@ -2068,6 +2157,8 @@ class WorkflowCompiler:
         source_video_filename: str | None = None,
         use_ltx_camera_lora: bool = True,
         inject_inline_rife: bool = True,
+        end_frame_name: str | None = None,
+        dialogue_audio_name: str | None = None,
     ) -> CompiledWorkflow:
         """Compile a shot, camera preset, and hardware tier into a video ComfyUI graph."""
         spec = _TIER_SPECS.get(tier)
@@ -2131,6 +2222,14 @@ class WorkflowCompiler:
                     duration_sec * fps + 1,
                     min_frames=MIN_LTX_DURATION_FRAMES,
                 )
+        elif engine_backend == S2V_BACKEND:
+            if frame_override is not None:
+                frame_count = clamp_wan_frame_count(frame_override)
+            else:
+                frame_count = min(
+                    WAN22_S2V_MAX_CHUNK_FRAMES,
+                    clamp_wan_frame_count(duration_sec * WAN22_S2V_FPS + 1),
+                )
         elif frame_override is not None:
             frame_count = clamp_wan_frame_count(frame_override)
         else:
@@ -2172,6 +2271,16 @@ class WorkflowCompiler:
         cleaned_start_frame = (
             start_frame_name.strip()
             if isinstance(start_frame_name, str) and start_frame_name.strip()
+            else None
+        )
+        cleaned_end_frame = (
+            end_frame_name.strip()
+            if isinstance(end_frame_name, str) and end_frame_name.strip()
+            else None
+        )
+        cleaned_dialogue_audio = (
+            dialogue_audio_name.strip()
+            if isinstance(dialogue_audio_name, str) and dialogue_audio_name.strip()
             else None
         )
         simulate_oom = bool(params.get("simulate_oom", False))
@@ -2362,6 +2471,90 @@ class WorkflowCompiler:
             )
             return self._attach_resolution_metadata(
                 compiled_recam,
+                output_resolution=output_resolution,
+                upscale_engine=upscale_engine,
+                requested_interpolate_fps=interpolate_fps,
+            )
+
+        if engine_backend == S2V_BACKEND:
+            raw_aspect = params.get("aspect_ratio")
+            explicit_aspect = (
+                str(raw_aspect).strip()
+                if isinstance(raw_aspect, str) and raw_aspect.strip()
+                else None
+            )
+            compiled_s2v = self._compile_wan22_s2v(
+                spec=spec,
+                tier=tier,
+                visual_style=visual_style,
+                subtle_film_grain=subtle_film_grain,
+                preset_id=preset_id,
+                explicit_aspect=explicit_aspect,
+                raw_width=params.get("width"),
+                raw_height=params.get("height"),
+                duration_sec=duration_sec,
+                frame_count=frame_count,
+                quality_mode=quality_mode,
+                speed_curve=speed_curve,
+                lens_mm=lens_mm,
+                positive_prompt=positive_prompt,
+                negative_prompt=negative_prompt,
+                resolved_seed=resolved_seed,
+                cleaned_start_frame=cleaned_start_frame,
+                cleaned_dialogue_audio=cleaned_dialogue_audio,
+                tiled_vae_decode=tiled_vae_decode,
+                tiled_vae_encode=tiled_vae_encode,
+                upscale_2x=upscale_2x,
+                interpolate_fps=inline_interpolate_fps,
+                simulate_oom=simulate_oom,
+            )
+            return self._attach_resolution_metadata(
+                compiled_s2v,
+                output_resolution=output_resolution,
+                upscale_engine=upscale_engine,
+                requested_interpolate_fps=interpolate_fps,
+            )
+
+        if engine_backend == "wan22_i2v" and cleaned_end_frame is not None:
+            compiled_flf2v = self._compile_wan22_flf2v(
+                spec=spec,
+                tier=tier,
+                lora_spec=lora_spec,
+                lora_trigger_phrase=trigger_phrase,
+                visual_style=visual_style,
+                subtle_film_grain=subtle_film_grain,
+                preset_id=preset_id,
+                aspect_ratio=aspect_ratio,
+                stride=stride,
+                width=width,
+                height=height,
+                fps=fps,
+                duration_sec=duration_sec,
+                frame_count=frame_count,
+                quality_mode=quality_mode,
+                speed_curve=speed_curve,
+                lens_mm=lens_mm,
+                clamped_strength=clamped_strength,
+                requested_strength=requested_strength,
+                positive_prompt=positive_prompt,
+                negative_prompt=negative_prompt,
+                resolved_seed=resolved_seed,
+                cleaned_start_frame=cleaned_start_frame,
+                cleaned_end_frame=cleaned_end_frame,
+                tiled_vae_decode=tiled_vae_decode,
+                tiled_vae_encode=tiled_vae_encode,
+                upscale_2x=upscale_2x,
+                interpolate_fps=inline_interpolate_fps,
+                audio_mode=audio_mode,
+                audio_prompt=audio_prompt,
+                audio_negative_prompt=audio_negative_prompt,
+                audio_steps=audio_steps,
+                audio_cfg=audio_cfg,
+                enable_audio=enable_audio,
+                simulate_oom=simulate_oom,
+            )
+            return self._attach_resolution_metadata(
+                compiled_flf2v,
                 output_resolution=output_resolution,
                 upscale_engine=upscale_engine,
                 requested_interpolate_fps=interpolate_fps,
@@ -2819,6 +3012,781 @@ class WorkflowCompiler:
         if requested_interpolate_fps is not None:
             compiled.resolved_params["interpolate_fps"] = requested_interpolate_fps
         return compiled
+
+    def _compile_wan22_s2v(
+        self,
+        *,
+        spec: _TierSpec,
+        tier: HardwareTierId,
+        visual_style: VisualStyle,
+        subtle_film_grain: bool,
+        preset_id: str,
+        explicit_aspect: str | None,
+        raw_width: Any,
+        raw_height: Any,
+        duration_sec: int,
+        frame_count: int,
+        quality_mode: str,
+        speed_curve: str,
+        lens_mm: int,
+        positive_prompt: str,
+        negative_prompt: str,
+        resolved_seed: int,
+        cleaned_start_frame: str | None,
+        cleaned_dialogue_audio: str | None,
+        tiled_vae_decode: bool,
+        tiled_vae_encode: bool,
+        upscale_2x: bool,
+        interpolate_fps: int,
+        simulate_oom: bool,
+    ) -> CompiledWorkflow:
+        if cleaned_start_frame is None:
+            raise RequestValidationError(
+                "Wan 2.2 S2V talking lip-sync requires a portrait start_frame_name."
+            )
+        validated_start_frame = _validate_media_filename(
+            cleaned_start_frame,
+            field_label="Start frame filename",
+        )
+        if cleaned_dialogue_audio is None:
+            raise RequestValidationError(
+                "Wan 2.2 S2V talking lip-sync requires a non-empty dialogue_audio_name."
+            )
+        validated_dialogue_audio = _validate_media_filename(
+            cleaned_dialogue_audio,
+            field_label="Dialogue audio filename",
+        )
+
+        is_high_tier = tier in {"tier_std_16g", "tier_pro_24g"}
+        if is_high_tier:
+            template_name = S2V_FP8_TEMPLATE_NAME
+            s2v_model_id = WAN22_S2V_FP8_MODEL_ID
+            s2v_filename = WAN22_S2V_FP8_FILENAME
+            quantization = "FP8_E4M3FN"
+        else:
+            template_name = S2V_GGUF_TEMPLATE_NAME
+            s2v_model_id = WAN22_S2V_GGUF_MODEL_ID
+            s2v_filename = WAN22_S2V_GGUF_FILENAME
+            quantization = "Q4_K_M"
+
+        s2v_width, s2v_height = resolve_s2v_dimensions(
+            aspect_ratio=explicit_aspect,
+            tier=tier,
+            raw_width=raw_width,
+            raw_height=raw_height,
+        )
+        s2v_aspect_ratio = explicit_aspect or "1:1"
+
+        if quality_mode == "fast_draft":
+            steps = WAN22_S2V_DRAFT_STEPS
+        elif quality_mode == "high":
+            steps = WAN22_S2V_HIGH_STEPS
+        else:
+            steps = WAN22_S2V_STANDARD_STEPS
+        cfg = WAN22_S2V_CFG
+
+        graph = self._load_template(template_name)
+
+        if is_high_tier:
+            graph["1"]["class_type"] = "UNETLoader"
+            graph["1"]["inputs"] = {
+                "unet_name": s2v_filename,
+                "weight_dtype": "default",
+            }
+        else:
+            graph["1"]["class_type"] = "UnetLoaderGGUF"
+            graph["1"]["inputs"] = {
+                "unet_name": s2v_filename,
+            }
+
+        graph["2"]["class_type"] = "ModelSamplingSD3"
+        graph["2"]["inputs"] = {
+            "model": ["1", 0],
+            "shift": WAN22_S2V_SHIFT,
+        }
+
+        template_clip_class = str(graph.get("3", {}).get("class_type") or "CLIPLoader")
+        if template_clip_class == "CLIPLoaderGGUF":
+            graph["3"]["class_type"] = "CLIPLoaderGGUF"
+            graph["3"]["inputs"] = {
+                "clip_name": spec.clip_filename,
+                "type": "wan",
+            }
+        else:
+            graph["3"]["class_type"] = "CLIPLoader"
+            graph["3"]["inputs"] = {
+                "clip_name": spec.clip_filename,
+                "type": "wan",
+                "device": spec.clip_device,
+            }
+
+        graph["4"]["class_type"] = "VAELoader"
+        graph["4"]["inputs"] = {"vae_name": WAN21_VAE_FILENAME}
+
+        graph["5"]["class_type"] = "AudioEncoderLoader"
+        graph["5"]["inputs"] = {"audio_encoder_name": WAV2VEC2_FILENAME}
+
+        graph["6"]["class_type"] = "LoadAudio"
+        graph["6"]["inputs"] = {"audio": validated_dialogue_audio}
+
+        graph["7"]["class_type"] = "AudioEncoderEncode"
+        graph["7"]["inputs"] = {
+            "audio_encoder": ["5", 0],
+            "audio": ["6", 0],
+        }
+
+        graph["8"]["class_type"] = "LoadImage"
+        graph["8"]["inputs"] = {
+            "image": validated_start_frame,
+            "upload": "image",
+        }
+
+        graph["9"]["class_type"] = "CLIPTextEncode"
+        graph["9"]["inputs"] = {
+            "clip": ["3", 0],
+            "text": positive_prompt,
+        }
+
+        graph["10"]["class_type"] = "CLIPTextEncode"
+        graph["10"]["inputs"] = {
+            "clip": ["3", 0],
+            "text": negative_prompt,
+        }
+
+        graph["11"]["class_type"] = "WanSoundImageToVideo"
+        graph["11"]["inputs"] = {
+            "positive": ["9", 0],
+            "negative": ["10", 0],
+            "vae": ["4", 0],
+            "width": s2v_width,
+            "height": s2v_height,
+            "length": frame_count,
+            "batch_size": 1,
+            "audio_encoder_output": ["7", 0],
+            "ref_image": ["8", 0],
+        }
+
+        graph["12"]["class_type"] = "KSampler"
+        graph["12"]["inputs"] = {
+            "model": ["2", 0],
+            "seed": resolved_seed,
+            "steps": steps,
+            "cfg": cfg,
+            "sampler_name": "uni_pc",
+            "scheduler": "simple",
+            "positive": ["11", 0],
+            "negative": ["11", 1],
+            "latent_image": ["11", 2],
+            "denoise": 1.0,
+        }
+
+        graph["13"] = _build_vae_decode_node(
+            samples_ref=["12", 0],
+            vae_ref=["4", 0],
+            tiled=tiled_vae_decode,
+        )
+
+        graph["14"]["class_type"] = "VHS_VideoCombine"
+        graph["14"]["inputs"] = {
+            "images": ["13", 0],
+            "audio": ["6", 0],
+            "frame_rate": WAN22_S2V_FPS,
+            "loop_count": 0,
+            "filename_prefix": "rigslate_s2v",
+            "format": "video/h264-mp4",
+            "pix_fmt": "yuv420p",
+            "crf": 18,
+            "save_metadata": True,
+            "pingpong": False,
+            "save_output": True,
+        }
+
+        required_model_ids: list[str] = [
+            s2v_model_id,
+            WAV2VEC2_MODEL_ID,
+            spec.clip_model_id,
+            WAN21_VAE_MODEL_ID,
+        ]
+
+        output_fps, rife_multiplier = _inject_post_render_enhancements(
+            graph=graph,
+            decode_node_id="13",
+            combine_node_id="14",
+            base_fps=WAN22_S2V_FPS,
+            upscale_2x=upscale_2x,
+            interpolate_fps=interpolate_fps,
+            required_model_ids=required_model_ids,
+        )
+        output_width = s2v_width * 2 if upscale_2x else s2v_width
+        output_height = s2v_height * 2 if upscale_2x else s2v_height
+
+        base_signature = WAN22_S2V_SIGNATURE_PREFIX + "|".join(
+            (
+                template_name,
+                s2v_filename,
+                WAV2VEC2_FILENAME,
+                spec.clip_filename,
+                spec.clip_device,
+                WAN21_VAE_FILENAME,
+            )
+        )
+        model_signature = _append_post_render_signature(
+            base_signature,
+            upscale_2x=upscale_2x,
+            interpolate_fps=interpolate_fps,
+        )
+        workflow_hash = _compute_workflow_hash(graph)
+
+        graph["_meta"] = {
+            "compiler_version": "1.0",
+            "job_kind": "wan22_s2v",
+            "template_name": template_name,
+            "tier_profile": tier,
+            "preset_id": preset_id,
+            "engine_backend": S2V_BACKEND,
+            "model_signature": model_signature,
+            "width": s2v_width,
+            "height": s2v_height,
+            "output_width": output_width,
+            "output_height": output_height,
+            "fps": WAN22_S2V_FPS,
+            "output_fps": output_fps,
+            "frame_count": frame_count,
+            "steps": steps,
+            "cfg": cfg,
+            "seed": resolved_seed,
+            "s2v_model": s2v_filename,
+            "audio_encoder_model": WAV2VEC2_FILENAME,
+            "dialogue_audio": validated_dialogue_audio,
+            "has_native_audio": True,
+            "enable_audio": True,
+            "audio_mode": "off",
+            "tiled_vae_decode": tiled_vae_decode,
+            "tiled_vae_encode": tiled_vae_encode,
+            "visual_style": visual_style,
+            "subtle_film_grain": subtle_film_grain,
+            "start_frame": validated_start_frame,
+            "upscale_2x": upscale_2x,
+            "interpolate_fps": interpolate_fps,
+            "rife_multiplier": rife_multiplier,
+            "simulate_oom": simulate_oom,
+        }
+
+        resolved_params: dict[str, Any] = {
+            "job_kind": "wan22_s2v",
+            "template_name": template_name,
+            "tier_profile": tier,
+            "engine_backend": S2V_BACKEND,
+            "quantization": quantization,
+            "model_signature": model_signature,
+            "required_model_ids": list(required_model_ids),
+            "aspect_ratio": s2v_aspect_ratio,
+            "stride": 16,
+            "width": s2v_width,
+            "height": s2v_height,
+            "output_width": output_width,
+            "output_height": output_height,
+            "fps": WAN22_S2V_FPS,
+            "output_fps": output_fps,
+            "duration_sec": duration_sec,
+            "frame_count": frame_count,
+            "steps": steps,
+            "cfg": cfg,
+            "seed": resolved_seed,
+            "quality_mode": quality_mode,
+            "speed_curve": speed_curve,
+            "lens_mm": lens_mm,
+            "s2v_enabled": True,
+            "s2v_model": s2v_filename,
+            "audio_encoder_model": WAV2VEC2_FILENAME,
+            "dialogue_audio_name": validated_dialogue_audio,
+            "has_native_audio": True,
+            "enable_audio": True,
+            "audio_mode": "off",
+            "tiled_vae_decode": tiled_vae_decode,
+            "tiled_vae_encode": tiled_vae_encode,
+            "vae_decode_tile_size": TILED_DECODE_TILE_SIZE if tiled_vae_decode else None,
+            "cpu_text_encoder": spec.clip_device == "cpu",
+            "block_swap_blocks": spec.block_swap_blocks,
+            "teacache_enabled": False,
+            "preset_id": preset_id,
+            "visual_style": visual_style,
+            "subtle_film_grain": subtle_film_grain,
+            "compiled_prompt": positive_prompt,
+            "negative_prompt": negative_prompt,
+            "start_frame_name": validated_start_frame,
+            "upscale_2x": upscale_2x,
+            "interpolate_fps": interpolate_fps,
+            "rife_multiplier": rife_multiplier,
+            "simulate_oom": simulate_oom,
+        }
+
+        return CompiledWorkflow(
+            template_name=template_name,
+            graph=graph,
+            workflow_hash=workflow_hash,
+            resolved_params=resolved_params,
+            required_model_ids=required_model_ids,
+            model_signature=model_signature,
+        )
+
+    def _compile_wan22_flf2v(
+        self,
+        *,
+        spec: _TierSpec,
+        tier: HardwareTierId,
+        lora_spec: dict[str, Any],
+        lora_trigger_phrase: str,
+        visual_style: VisualStyle,
+        subtle_film_grain: bool,
+        preset_id: str,
+        aspect_ratio: str,
+        stride: int,
+        width: int,
+        height: int,
+        fps: int,
+        duration_sec: int,
+        frame_count: int,
+        quality_mode: str,
+        speed_curve: str,
+        lens_mm: int,
+        clamped_strength: float,
+        requested_strength: float,
+        positive_prompt: str,
+        negative_prompt: str,
+        resolved_seed: int,
+        cleaned_start_frame: str | None,
+        cleaned_end_frame: str,
+        tiled_vae_decode: bool,
+        tiled_vae_encode: bool,
+        upscale_2x: bool,
+        interpolate_fps: int,
+        audio_mode: AudioMode,
+        audio_prompt: str,
+        audio_negative_prompt: str,
+        audio_steps: int,
+        audio_cfg: float,
+        enable_audio: bool,
+        simulate_oom: bool,
+    ) -> CompiledWorkflow:
+        if cleaned_start_frame is None:
+            raise RequestValidationError(
+                "Wan 2.2 First-Last-Frame (FLF2V) requires both a start frame and an end frame."
+            )
+        validated_start_frame = _validate_media_filename(
+            cleaned_start_frame,
+            field_label="Start frame filename",
+        )
+        validated_end_frame = _validate_media_filename(
+            cleaned_end_frame,
+            field_label="End frame filename",
+        )
+
+        is_high_tier = tier in {"tier_std_16g", "tier_pro_24g"}
+        template_name = FLF2V_FP8_TEMPLATE_NAME if is_high_tier else FLF2V_GGUF_TEMPLATE_NAME
+        moe_spec = spec if is_high_tier else _TIER_SPECS["tier_mid_12g"]
+        low_noise_dit_filename = moe_spec.low_noise_dit_filename
+        low_noise_dit_model_id = moe_spec.low_noise_dit_model_id
+        if low_noise_dit_filename is None or low_noise_dit_model_id is None:
+            raise RigSlateError(
+                "Dual-expert Wan 2.2 MoE specification is required for FLF2V compilation.",
+                error_code="INVALID_WORKFLOW_TEMPLATE",
+                status_code=500,
+            )
+
+        steps = (
+            WAN22_FLF2V_DRAFT_STEPS if quality_mode == "fast_draft" else WAN22_FLF2V_QUALITY_STEPS
+        )
+        split_step = max(1, steps // 2)
+        use_distill_lora = moe_spec.always_distill or quality_mode == "fast_draft"
+        cfg = WAN22_MOE_DISTILL_CFG if use_distill_lora else WAN22_MOE_QUALITY_CFG
+
+        lora_model_id_raw = lora_spec.get("model_id")
+        lora_model_id = (
+            str(lora_model_id_raw).strip()
+            if isinstance(lora_model_id_raw, str) and lora_model_id_raw.strip()
+            else None
+        )
+        raw_camera_lora_name = str(
+            lora_spec.get("filename")
+            or (f"{lora_model_id}.safetensors" if lora_model_id else f"{preset_id}.safetensors")
+        )
+        camera_lora_filename = validate_weight_filename(raw_camera_lora_name)
+
+        graph = self._load_template(template_name)
+
+        if is_high_tier:
+            graph["1"]["class_type"] = "UNETLoader"
+            graph["1"]["inputs"] = {
+                "unet_name": moe_spec.dit_filename,
+                "weight_dtype": "default",
+            }
+            graph["22"] = {
+                "class_type": "UNETLoader",
+                "inputs": {
+                    "unet_name": low_noise_dit_filename,
+                    "weight_dtype": "default",
+                },
+                "_meta": {"title": "Load Wan 2.2 14B FP8 Low-Noise Expert Model"},
+            }
+        else:
+            graph["1"]["class_type"] = "UnetLoaderGGUF"
+            graph["1"]["inputs"] = {
+                "unet_name": moe_spec.dit_filename,
+            }
+            graph["22"] = {
+                "class_type": "UnetLoaderGGUF",
+                "inputs": {
+                    "unet_name": low_noise_dit_filename,
+                },
+                "_meta": {"title": "Load Wan 2.2 GGUF Low-Noise Expert Model"},
+            }
+
+        template_clip_class = str(graph.get("2", {}).get("class_type") or "CLIPLoader")
+        if template_clip_class == "CLIPLoaderGGUF":
+            graph["2"]["class_type"] = "CLIPLoaderGGUF"
+            graph["2"]["inputs"] = {
+                "clip_name": moe_spec.clip_filename,
+                "type": "wan",
+            }
+        else:
+            graph["2"]["class_type"] = "CLIPLoader"
+            graph["2"]["inputs"] = {
+                "clip_name": moe_spec.clip_filename,
+                "type": "wan",
+                "device": spec.clip_device,
+            }
+
+        graph["3"]["class_type"] = "VAELoader"
+        graph["3"]["inputs"] = {"vae_name": moe_spec.vae_filename}
+
+        if use_distill_lora:
+            graph["5"] = {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {
+                    "model": ["1", 0],
+                    "lora_name": moe_spec.distill_filename,
+                    "strength_model": DISTILL_LORA_STRENGTH,
+                },
+                "_meta": {"title": "LightX2V Step-Distillation LoRA (High-Noise)"},
+            }
+            camera_lora_model_input: list[Any] = ["5", 0]
+            active_distill_filename: str | None = moe_spec.distill_filename
+        else:
+            graph.pop("5", None)
+            camera_lora_model_input = ["1", 0]
+            active_distill_filename = None
+
+        graph["6"]["class_type"] = "LoraLoaderModelOnly"
+        graph["6"]["inputs"] = {
+            "model": camera_lora_model_input,
+            "lora_name": camera_lora_filename,
+            "strength_model": clamped_strength,
+        }
+
+        graph["21"] = {
+            "class_type": "ModelSamplingSD3",
+            "inputs": {
+                "model": ["6", 0],
+                "shift": WAN22_SHIFT,
+            },
+            "_meta": {"title": "ModelSamplingSD3 Shift (High-Noise)"},
+        }
+
+        active_low_noise_distill_filename: str | None = None
+        if use_distill_lora and moe_spec.low_noise_distill_filename:
+            graph["23"] = {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {
+                    "model": ["22", 0],
+                    "lora_name": moe_spec.low_noise_distill_filename,
+                    "strength_model": DISTILL_LORA_STRENGTH,
+                },
+                "_meta": {"title": "LightX2V Step-Distillation LoRA (Low-Noise)"},
+            }
+            low_noise_model_ref: list[Any] = ["23", 0]
+            active_low_noise_distill_filename = moe_spec.low_noise_distill_filename
+        else:
+            graph.pop("23", None)
+            low_noise_model_ref = ["22", 0]
+
+        graph["24"] = {
+            "class_type": "ModelSamplingSD3",
+            "inputs": {
+                "model": low_noise_model_ref,
+                "shift": WAN22_SHIFT,
+            },
+            "_meta": {"title": "ModelSamplingSD3 Shift (Low-Noise)"},
+        }
+
+        graph["7"] = {
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": validated_start_frame,
+                "upload": "image",
+            },
+            "_meta": {"title": "Load Start Frame Image"},
+        }
+        graph["26"] = {
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": validated_end_frame,
+                "upload": "image",
+            },
+            "_meta": {"title": "Load End Frame Image"},
+        }
+
+        graph["8"]["class_type"] = "CLIPTextEncode"
+        graph["8"]["inputs"] = {
+            "clip": ["2", 0],
+            "text": positive_prompt,
+        }
+        graph["9"]["class_type"] = "CLIPTextEncode"
+        graph["9"]["inputs"] = {
+            "clip": ["2", 0],
+            "text": negative_prompt,
+        }
+
+        graph["10"] = {
+            "class_type": "WanFirstLastFrameToVideo",
+            "inputs": {
+                "positive": ["8", 0],
+                "negative": ["9", 0],
+                "vae": ["3", 0],
+                "width": width,
+                "height": height,
+                "length": frame_count,
+                "batch_size": 1,
+                "start_image": ["7", 0],
+                "end_image": ["26", 0],
+            },
+            "_meta": {"title": "Wan 2.2 First-Last-Frame-to-Video Conditioning"},
+        }
+
+        graph["11"] = {
+            "class_type": "KSamplerAdvanced",
+            "inputs": {
+                "model": ["21", 0],
+                "add_noise": "enable",
+                "noise_seed": resolved_seed,
+                "steps": steps,
+                "cfg": cfg,
+                "sampler_name": "euler",
+                "scheduler": "simple",
+                "positive": ["10", 0],
+                "negative": ["10", 1],
+                "latent_image": ["10", 2],
+                "start_at_step": 0,
+                "end_at_step": split_step,
+                "return_with_leftover_noise": "enable",
+            },
+            "_meta": {"title": "KSamplerAdvanced High-Noise Expert Pass"},
+        }
+        graph["25"] = {
+            "class_type": "KSamplerAdvanced",
+            "inputs": {
+                "model": ["24", 0],
+                "add_noise": "disable",
+                "noise_seed": resolved_seed,
+                "steps": steps,
+                "cfg": cfg,
+                "sampler_name": "euler",
+                "scheduler": "simple",
+                "positive": ["10", 0],
+                "negative": ["10", 1],
+                "latent_image": ["11", 0],
+                "start_at_step": split_step,
+                "end_at_step": steps,
+                "return_with_leftover_noise": "disable",
+            },
+            "_meta": {"title": "KSamplerAdvanced Low-Noise Expert Pass"},
+        }
+
+        graph["12"] = _build_vae_decode_node(
+            samples_ref=["25", 0],
+            vae_ref=["3", 0],
+            tiled=tiled_vae_decode,
+        )
+
+        graph["13"]["class_type"] = "VHS_VideoCombine"
+        graph["13"]["inputs"] = {
+            "images": ["12", 0],
+            "frame_rate": fps,
+            "loop_count": 0,
+            "filename_prefix": "rigslate_flf2v",
+            "format": "video/h264-mp4",
+            "pix_fmt": "yuv420p",
+            "crf": 18,
+            "save_metadata": True,
+            "pingpong": False,
+            "save_output": True,
+        }
+
+        required_model_ids: list[str] = [
+            moe_spec.dit_model_id,
+            low_noise_dit_model_id,
+            moe_spec.clip_model_id,
+            moe_spec.vae_model_id,
+        ]
+        if use_distill_lora:
+            if moe_spec.distill_model_id not in required_model_ids:
+                required_model_ids.append(moe_spec.distill_model_id)
+            if (
+                moe_spec.low_noise_distill_model_id is not None
+                and moe_spec.low_noise_distill_model_id not in required_model_ids
+            ):
+                required_model_ids.append(moe_spec.low_noise_distill_model_id)
+        if lora_model_id is not None and lora_model_id not in required_model_ids:
+            required_model_ids.append(lora_model_id)
+
+        output_fps, rife_multiplier = _inject_post_render_enhancements(
+            graph=graph,
+            decode_node_id="12",
+            combine_node_id="13",
+            base_fps=fps,
+            upscale_2x=upscale_2x,
+            interpolate_fps=interpolate_fps,
+            required_model_ids=required_model_ids,
+        )
+        output_width = width * 2 if upscale_2x else width
+        output_height = height * 2 if upscale_2x else height
+
+        base_signature = "|".join(
+            (
+                template_name,
+                moe_spec.dit_filename,
+                low_noise_dit_filename,
+                moe_spec.clip_filename,
+                spec.clip_device,
+                moe_spec.vae_filename,
+                active_distill_filename or "no_distill",
+                active_low_noise_distill_filename or "no_low_distill",
+                camera_lora_filename,
+            )
+        )
+        model_signature = _append_post_render_signature(
+            base_signature,
+            upscale_2x=upscale_2x,
+            interpolate_fps=interpolate_fps,
+        )
+        workflow_hash = _compute_workflow_hash(graph)
+
+        graph["_meta"] = {
+            "compiler_version": "1.0",
+            "job_kind": "wan22_flf2v",
+            "template_name": template_name,
+            "tier_profile": tier,
+            "preset_id": preset_id,
+            "engine_backend": "wan22_i2v",
+            "model_signature": model_signature,
+            "width": width,
+            "height": height,
+            "output_width": output_width,
+            "output_height": output_height,
+            "fps": fps,
+            "output_fps": output_fps,
+            "frame_count": frame_count,
+            "steps": steps,
+            "cfg": cfg,
+            "seed": resolved_seed,
+            "dual_expert_moe": True,
+            "moe_split_step": split_step,
+            "high_noise_model": moe_spec.dit_filename,
+            "low_noise_model": low_noise_dit_filename,
+            "wan22_shift": WAN22_SHIFT,
+            "tiled_vae_decode": tiled_vae_decode,
+            "tiled_vae_encode": tiled_vae_encode,
+            "use_distill_lora": use_distill_lora,
+            "distill_lora_name": active_distill_filename,
+            "lora_name": camera_lora_filename,
+            "lora_strength": clamped_strength,
+            "lora_trigger_phrase": lora_trigger_phrase,
+            "visual_style": visual_style,
+            "subtle_film_grain": subtle_film_grain,
+            "start_frame": validated_start_frame,
+            "end_frame": validated_end_frame,
+            "flf2v_enabled": True,
+            "upscale_2x": upscale_2x,
+            "interpolate_fps": interpolate_fps,
+            "rife_multiplier": rife_multiplier,
+            "audio_mode": audio_mode,
+            "audio_prompt": audio_prompt,
+            "audio_negative_prompt": audio_negative_prompt,
+            "audio_steps": audio_steps,
+            "audio_cfg": audio_cfg,
+            "enable_audio": enable_audio,
+            "simulate_oom": simulate_oom,
+        }
+
+        resolved_params: dict[str, Any] = {
+            "job_kind": "wan22_flf2v",
+            "template_name": template_name,
+            "tier_profile": tier,
+            "engine_backend": "wan22_i2v",
+            "quantization": moe_spec.quantization,
+            "model_signature": model_signature,
+            "required_model_ids": list(required_model_ids),
+            "aspect_ratio": aspect_ratio,
+            "stride": stride,
+            "width": width,
+            "height": height,
+            "output_width": output_width,
+            "output_height": output_height,
+            "fps": fps,
+            "output_fps": output_fps,
+            "duration_sec": duration_sec,
+            "frame_count": frame_count,
+            "steps": steps,
+            "cfg": cfg,
+            "seed": resolved_seed,
+            "quality_mode": quality_mode,
+            "speed_curve": speed_curve,
+            "lens_mm": lens_mm,
+            "dual_expert_moe": True,
+            "moe_split_step": split_step,
+            "high_noise_model": moe_spec.dit_filename,
+            "low_noise_model": low_noise_dit_filename,
+            "wan22_shift": WAN22_SHIFT,
+            "tiled_vae_decode": tiled_vae_decode,
+            "tiled_vae_encode": tiled_vae_encode,
+            "vae_decode_tile_size": TILED_DECODE_TILE_SIZE if tiled_vae_decode else None,
+            "cpu_text_encoder": spec.clip_device == "cpu",
+            "block_swap_blocks": spec.block_swap_blocks,
+            "teacache_enabled": spec.teacache_enabled,
+            "use_distill_lora": use_distill_lora,
+            "distill_lora_name": active_distill_filename,
+            "preset_id": preset_id,
+            "lora_name": camera_lora_filename,
+            "lora_strength": clamped_strength,
+            "lora_trigger_phrase": lora_trigger_phrase,
+            "requested_motion_intensity": requested_strength,
+            "visual_style": visual_style,
+            "subtle_film_grain": subtle_film_grain,
+            "compiled_prompt": positive_prompt,
+            "negative_prompt": negative_prompt,
+            "start_frame_name": validated_start_frame,
+            "end_frame_name": validated_end_frame,
+            "flf2v_enabled": True,
+            "upscale_2x": upscale_2x,
+            "interpolate_fps": interpolate_fps,
+            "rife_multiplier": rife_multiplier,
+            "audio_mode": audio_mode,
+            "audio_prompt": audio_prompt,
+            "audio_negative_prompt": audio_negative_prompt,
+            "audio_steps": audio_steps,
+            "audio_cfg": audio_cfg,
+            "enable_audio": enable_audio,
+            "simulate_oom": simulate_oom,
+        }
+
+        return CompiledWorkflow(
+            template_name=template_name,
+            graph=graph,
+            workflow_hash=workflow_hash,
+            resolved_params=resolved_params,
+            required_model_ids=required_model_ids,
+            model_signature=model_signature,
+        )
 
     def _compile_wan21_i2v(
         self,

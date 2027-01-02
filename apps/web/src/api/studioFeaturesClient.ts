@@ -76,6 +76,7 @@ const ENGINE_BACKENDS: readonly EngineBackend[] = [
   "ltx_i2v",
   "uni3c_3dcam",
   "recammaster_v2v",
+  "wan22_s2v",
 ];
 const LENS_MM_VALUES: readonly LensMm[] = [24, 35, 50, 85];
 const DURATION_SEC_VALUES: readonly DurationSec[] = [3, 5];
@@ -721,6 +722,13 @@ function decodeShotParams(raw: unknown): ShotParams {
       "ShotParams",
     );
   }
+  if (obj["dialogue_audio_asset_id"] !== undefined) {
+    params.dialogue_audio_asset_id = readNullableString(
+      obj,
+      "dialogue_audio_asset_id",
+      "ShotParams",
+    );
+  }
   return params;
 }
 
@@ -763,6 +771,13 @@ function decodeShot(raw: unknown): Shot {
   }
   if (obj["parent_take_id"] !== undefined) {
     shot.parent_take_id = readNullableString(obj, "parent_take_id", "Shot");
+  }
+  if (obj["end_frame_asset_id"] !== undefined) {
+    shot.end_frame_asset_id = readNullableString(
+      obj,
+      "end_frame_asset_id",
+      "Shot",
+    );
   }
   return shot;
 }

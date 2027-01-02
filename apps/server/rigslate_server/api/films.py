@@ -19,6 +19,7 @@ from rigslate_server.director.planner import (
     estimate_film_total_seconds,
     plan_film_storyboard,
     validate_film_constraints,
+    validate_film_voice_id,
 )
 from rigslate_server.errors import (
     ConflictError,
@@ -45,6 +46,13 @@ _CANCELLABLE_TAKE_STATUSES: frozenset[str] = frozenset(
 
 def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _clean_optional_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned if cleaned else None
 
 
 def _parse_json_str_list(raw: Any) -> list[str]:
@@ -104,6 +112,13 @@ def _format_film_job_out(row: dict[str, Any]) -> FilmJobOut:
         else row.get("character_ref_asset_ids_json")
     )
 
+    raw_voice_id = row.get("voice_id")
+    voice_id = (
+        str(raw_voice_id).strip()
+        if isinstance(raw_voice_id, str) and raw_voice_id.strip()
+        else "bm_george"
+    )
+
     return FilmJobOut.model_validate(
         {
             "id": str(row["id"]),
@@ -119,6 +134,12 @@ def _format_film_job_out(row: dict[str, Any]) -> FilmJobOut:
             "audio_crossfade_ms": int(row.get("audio_crossfade_ms") or 0),
             "engine_backend": row["engine_backend"],
             "character_ref_asset_ids": _parse_json_str_list(char_refs_source),
+            "voiceover_script": _clean_optional_text(row.get("voiceover_script")),
+            "voice_id": voice_id,
+            "music_prompt": _clean_optional_text(row.get("music_prompt")),
+            "lut_preset": row.get("lut_preset") or "none",
+            "subtitle_mode": row.get("subtitle_mode") or "off",
+            "delivery_aspect": row.get("delivery_aspect") or "source",
             "plan": _parse_plan_beats(plan_source),
             "shot_ids": _parse_json_str_list(shot_ids_source),
             "status": row["status"],
@@ -242,7 +263,12 @@ def _normalize_custom_storyboard(
             )
         )
 
-    total_eta_sec = estimate_film_total_seconds(normalized_beats)
+    total_eta_sec = estimate_film_total_seconds(
+        normalized_beats,
+        tier_id=tier_id,
+        has_voiceover=_clean_optional_text(payload.voiceover_script) is not None,
+        has_music=_clean_optional_text(payload.music_prompt) is not None,
+    )
     return normalized_beats, total_eta_sec
 
 
@@ -301,6 +327,12 @@ async def generate_film(
         engine_backend=payload.engine_backend,
         audio_mode=payload.audio_mode,
     )
+    cleaned_voiceover_script = _clean_optional_text(payload.voiceover_script)
+    cleaned_music_prompt = _clean_optional_text(payload.music_prompt)
+    resolved_voice_id = validate_film_voice_id(
+        payload.voice_id,
+        require_known=cleaned_voiceover_script is not None,
+    )
 
     if payload.shots is not None:
         beats, estimated_total_seconds = _normalize_custom_storyboard(
@@ -324,6 +356,12 @@ async def generate_film(
             engine_backend=payload.engine_backend,
             character_ref_asset_ids=validated_refs,
             tier_override=payload.tier_override,
+            voiceover_script=cleaned_voiceover_script,
+            voice_id=resolved_voice_id,
+            music_prompt=cleaned_music_prompt,
+            lut_preset=payload.lut_preset,
+            subtitle_mode=payload.subtitle_mode,
+            delivery_aspect=payload.delivery_aspect,
         )
         available_presets = set(state.presets_cache.keys()) if state.presets_cache else None
         plan_out = plan_film_storyboard(
@@ -350,6 +388,12 @@ async def generate_film(
         audio_crossfade_ms=payload.audio_crossfade_ms,
         engine_backend=payload.engine_backend,
         character_ref_asset_ids=validated_refs,
+        voiceover_script=cleaned_voiceover_script,
+        voice_id=resolved_voice_id,
+        music_prompt=cleaned_music_prompt,
+        lut_preset=payload.lut_preset,
+        subtitle_mode=payload.subtitle_mode,
+        delivery_aspect=payload.delivery_aspect,
         plan=beats,
         shot_ids=[],
         status="queued",

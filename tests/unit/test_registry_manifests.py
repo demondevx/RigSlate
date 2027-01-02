@@ -252,13 +252,17 @@ def test_nodes_manifest_pins_comfyui_and_five_custom_nodes(repo_root: Path) -> N
         declared_nodes.update(node["provides_nodes"])
 
     workflows = manifest["workflows"]
-    assert isinstance(workflows, dict) and len(workflows) == 13
+    assert isinstance(workflows, dict) and len(workflows) == 17
     assert "mmaudio_v2a.json" in workflows
     assert "ltx_i2v_fast.json" in workflows
     assert "startframe_realvisxl.json" in workflows
     assert "upscale_seedvr2.json" in workflows
     assert "music_acestep15.json" in workflows
     assert "interpolate_rife.json" in workflows
+    assert "wan22_flf2v_fp8.json" in workflows
+    assert "wan22_flf2v_gguf.json" in workflows
+    assert "wan22_s2v_fp8.json" in workflows
+    assert "wan22_s2v_gguf.json" in workflows
     assert EXPECTED_SEEDVR2_CORE_NODES.issubset(set(comfyui["core_nodes"]))
 
     gguf_required = set(workflows["wan22_i2v_gguf.json"]["required_nodes"])

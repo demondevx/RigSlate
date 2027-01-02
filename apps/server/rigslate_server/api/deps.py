@@ -108,6 +108,7 @@ def format_shot_out(row: dict[str, Any]) -> ShotOut:
             "title": row["title"],
             "sort_order": row.get("sort_order", 0),
             "start_frame_asset_id": row.get("start_frame_asset_id"),
+            "end_frame_asset_id": row.get("end_frame_asset_id"),
             "anchor_frame_asset_id": row.get("anchor_frame_asset_id"),
             "hero_take_id": row.get("hero_take_id"),
             "parent_shot_id": row.get("parent_shot_id"),

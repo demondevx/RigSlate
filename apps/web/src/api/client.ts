@@ -94,6 +94,7 @@ const ENGINE_BACKENDS: readonly EngineBackend[] = [
   "ltx_i2v",
   "uni3c_3dcam",
   "recammaster_v2v",
+  "wan22_s2v",
 ];
 const LENS_MM_VALUES: readonly LensMm[] = [24, 35, 50, 85];
 const DURATION_SEC_VALUES: readonly DurationSec[] = [3, 5];
@@ -623,6 +624,14 @@ function decodeShotParams(raw: unknown): ShotParams {
     }
   }
 
+  if (obj["dialogue_audio_asset_id"] !== undefined) {
+    params.dialogue_audio_asset_id = readNullableString(
+      obj,
+      "dialogue_audio_asset_id",
+      "ShotParams",
+    );
+  }
+
   return params;
 }
 
@@ -635,6 +644,9 @@ function serializeShotParamsPatch(
   }
   if (serialized.upscale_engine === undefined) {
     delete serialized.upscale_engine;
+  }
+  if (serialized.dialogue_audio_asset_id === undefined) {
+    delete serialized.dialogue_audio_asset_id;
   }
   return serialized;
 }
@@ -673,7 +685,7 @@ function decodeAsset(raw: unknown): Asset {
 
 function decodeShot(raw: unknown): Shot {
   const obj = requireRecord(raw, "Shot");
-  return {
+  const shot: Shot = {
     id: readString(obj, "id", "Shot"),
     project_id: readString(obj, "project_id", "Shot"),
     title: readString(obj, "title", "Shot"),
@@ -689,6 +701,14 @@ function decodeShot(raw: unknown): Shot {
     created_at: readString(obj, "created_at", "Shot"),
     updated_at: readString(obj, "updated_at", "Shot"),
   };
+  if (obj["end_frame_asset_id"] !== undefined) {
+    shot.end_frame_asset_id = readNullableString(
+      obj,
+      "end_frame_asset_id",
+      "Shot",
+    );
+  }
+  return shot;
 }
 
 function decodeTake(raw: unknown): Take {

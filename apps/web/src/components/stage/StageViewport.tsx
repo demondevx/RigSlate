@@ -16,6 +16,7 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import {
   type ChangeEvent,
@@ -71,6 +72,9 @@ export interface StageViewportProps {
   onUploadStartFrame: (file: File) => void;
   uploadingStartFrame?: boolean;
   onGenerateStartFrame?: () => void;
+  endFrameUrl?: string | null;
+  onUploadEndFrame?: (file: File) => void;
+  onClearEndFrame?: () => void;
   onToggleHero?: (take: Take) => void;
   onExtendTake?: (take: Take) => void;
   extendingTake?: boolean;
@@ -368,6 +372,9 @@ export function StageViewport({
   onUploadStartFrame,
   uploadingStartFrame = false,
   onGenerateStartFrame,
+  endFrameUrl = null,
+  onUploadEndFrame,
+  onClearEndFrame,
   onToggleHero,
   onExtendTake,
   extendingTake = false,
@@ -394,6 +401,7 @@ export function StageViewport({
   const [volume, setVolume] = useState<number>(0.85);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const endFrameInputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const compareRef = useRef<TakeCompareViewportHandle | null>(null);
 
@@ -468,6 +476,11 @@ export function StageViewport({
     Boolean(selectedTake.media_url);
   const showWatchLiveFrame =
     Boolean(runningTake) && effectiveWatchLive && Boolean(livePreviewUrl);
+  const showEndFramePip =
+    !isCompareActive &&
+    !isCropperActive &&
+    !showWatchLiveFrame &&
+    Boolean(endFrameUrl);
 
   const effectiveFps = useMemo(
     () => readNumericParam(selectedTake, "fps", shot?.params.fps ?? 16),
@@ -605,6 +618,17 @@ export function StageViewport({
     [onUploadStartFrame],
   );
 
+  const handleEndFrameInputChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      if (file) {
+        onUploadEndFrame?.(file);
+      }
+      event.target.value = "";
+    },
+    [onUploadEndFrame],
+  );
+
   const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
@@ -692,6 +716,16 @@ export function StageViewport({
         onChange={handleFileInputChange}
         className="sr-only"
       />
+      {onUploadEndFrame && (
+        <input
+          ref={endFrameInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          aria-label="Replace stage end frame image"
+          onChange={handleEndFrameInputChange}
+          className="sr-only"
+        />
+      )}
 
       {/* Slim, Quiet Top Stage HUD Bar */}
       <div className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2">
@@ -934,7 +968,12 @@ export function StageViewport({
                   />
                   <ViewfinderOverlay mode={framingGuide} />
                   {startFrameAsset.width && startFrameAsset.height && (
-                    <span className="font-mono-tabular pointer-events-none absolute bottom-2.5 right-2.5 z-20 rounded-md bg-black/70 px-2 py-0.5 text-[11px] text-[#D7DCE6] ring-1 ring-white/[0.1] backdrop-blur-md">
+                    <span
+                      className={[
+                        "font-mono-tabular pointer-events-none absolute bottom-2.5 z-20 rounded-md bg-black/70 px-2 py-0.5 text-[11px] text-[#D7DCE6] ring-1 ring-white/[0.1] backdrop-blur-md",
+                        showEndFramePip ? "left-2.5" : "right-2.5",
+                      ].join(" ")}
+                    >
                       {startFrameAsset.width} x {startFrameAsset.height}
                     </span>
                   )}
@@ -984,6 +1023,66 @@ export function StageViewport({
                       >
                         Generate Start Frame
                       </Button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* FLF2V End Frame B Picture-in-Picture Badge */}
+              {showEndFramePip && endFrameUrl && (
+                <div
+                  data-testid="stage-flf2v-badge"
+                  className={[
+                    "absolute right-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-col gap-1.5 rounded-xl border border-white/[0.12] bg-[#111318]/92 p-2 shadow-[0_14px_36px_rgba(0,0,0,0.72)] backdrop-blur-md",
+                    runningTake ? "bottom-20" : "bottom-3",
+                  ].join(" ")}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 text-[10px] font-semibold tracking-tight text-[#F2F4F8]">
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#E05A2B]"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">
+                        Frame A -&gt; Frame B (FLF2V)
+                      </span>
+                    </span>
+                    {onClearEndFrame && (
+                      <button
+                        type="button"
+                        onClick={onClearEndFrame}
+                        aria-label="Remove end frame"
+                        title="Remove end frame"
+                        className="inline-flex min-h-[44px] sm:min-h-[24px] shrink-0 items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-1.5 text-[10px] font-medium text-[#C8CEDB] transition-colors hover:border-[#E04F5F]/45 hover:bg-[#E04F5F]/15 hover:text-[#F48C98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]"
+                      >
+                        <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>Remove</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="relative h-14 w-24 shrink-0 overflow-hidden rounded-lg bg-[#08090C] ring-1 ring-white/[0.1]">
+                      <img
+                        src={endFrameUrl}
+                        alt={shot ? `${shot.title} end frame` : "Shot end frame"}
+                        className="h-full w-full object-cover"
+                      />
+                      <span className="font-mono-tabular pointer-events-none absolute bottom-1 left-1 rounded bg-black/75 px-1 py-0.5 text-[9px] font-medium text-[#F2F4F8]">
+                        Frame B
+                      </span>
+                    </div>
+
+                    {onUploadEndFrame && (
+                      <button
+                        type="button"
+                        onClick={() => endFrameInputRef.current?.click()}
+                        aria-label="Replace end frame"
+                        className="inline-flex min-h-[44px] sm:min-h-[30px] items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-[#171A21] px-2.5 text-[11px] font-medium text-[#D8DDE7] transition-colors hover:border-white/[0.16] hover:bg-[#20242E] hover:text-[#F2F4F8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]"
+                      >
+                        <Upload className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>Replace</span>
+                      </button>
                     )}
                   </div>
                 </div>

@@ -26,6 +26,7 @@ _SHOT_UPDATE_FIELDS: frozenset[str] = frozenset(
         "title",
         "sort_order",
         "start_frame_asset_id",
+        "end_frame_asset_id",
         "anchor_frame_asset_id",
         "hero_take_id",
         "parent_shot_id",
@@ -50,6 +51,12 @@ _FILM_JOB_UPDATE_FIELDS: frozenset[str] = frozenset(
         "audio_crossfade_ms",
         "engine_backend",
         "character_ref_asset_ids_json",
+        "voiceover_script",
+        "voice_id",
+        "music_prompt",
+        "lut_preset",
+        "subtitle_mode",
+        "delivery_aspect",
         "plan_json",
         "shot_ids_json",
         "status",
@@ -194,6 +201,12 @@ def _film_job_row_to_dict(row: aiosqlite.Row) -> dict[str, Any]:
     data["character_ref_asset_ids_json"] = str(data.get("character_ref_asset_ids_json") or "[]")
     data["plan_json"] = str(data.get("plan_json") or "[]")
     data["shot_ids_json"] = str(data.get("shot_ids_json") or "[]")
+    data["voiceover_script"] = _optional_str(data.get("voiceover_script"))
+    data["voice_id"] = str(data.get("voice_id") or "bm_george")
+    data["music_prompt"] = _optional_str(data.get("music_prompt"))
+    data["lut_preset"] = str(data.get("lut_preset") or "none")
+    data["subtitle_mode"] = str(data.get("subtitle_mode") or "off")
+    data["delivery_aspect"] = str(data.get("delivery_aspect") or "source")
     return data
 
 
@@ -243,6 +256,7 @@ class ShotRecord:
     params_json: str
     created_at: str
     updated_at: str
+    end_frame_asset_id: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ShotRecord:
@@ -252,6 +266,7 @@ class ShotRecord:
             title=str(data["title"]),
             sort_order=int(data.get("sort_order") or 0),
             start_frame_asset_id=_optional_str(data.get("start_frame_asset_id")),
+            end_frame_asset_id=_optional_str(data.get("end_frame_asset_id")),
             anchor_frame_asset_id=_optional_str(data.get("anchor_frame_asset_id")),
             hero_take_id=_optional_str(data.get("hero_take_id")),
             parent_shot_id=_optional_str(data.get("parent_shot_id")),
@@ -271,6 +286,7 @@ class ShotRecord:
             "title": self.title,
             "sort_order": self.sort_order,
             "start_frame_asset_id": self.start_frame_asset_id,
+            "end_frame_asset_id": self.end_frame_asset_id,
             "anchor_frame_asset_id": self.anchor_frame_asset_id,
             "hero_take_id": self.hero_take_id,
             "parent_shot_id": self.parent_shot_id,
@@ -313,6 +329,12 @@ class FilmJobRecord:
     created_at: str
     updated_at: str
     completed_at: str | None
+    voiceover_script: str | None = None
+    voice_id: str = "bm_george"
+    music_prompt: str | None = None
+    lut_preset: str = "none"
+    subtitle_mode: str = "off"
+    delivery_aspect: str = "source"
 
     @property
     def character_ref_asset_ids(self) -> list[str]:
@@ -354,6 +376,12 @@ class FilmJobRecord:
             created_at=str(data["created_at"]),
             updated_at=str(data["updated_at"]),
             completed_at=_optional_str(data.get("completed_at")),
+            voiceover_script=_optional_str(data.get("voiceover_script")),
+            voice_id=str(data.get("voice_id") or "bm_george"),
+            music_prompt=_optional_str(data.get("music_prompt")),
+            lut_preset=str(data.get("lut_preset") or "none"),
+            subtitle_mode=str(data.get("subtitle_mode") or "off"),
+            delivery_aspect=str(data.get("delivery_aspect") or "source"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -371,6 +399,12 @@ class FilmJobRecord:
             "audio_crossfade_ms": self.audio_crossfade_ms,
             "engine_backend": self.engine_backend,
             "character_ref_asset_ids_json": self.character_ref_asset_ids_json,
+            "voiceover_script": self.voiceover_script,
+            "voice_id": self.voice_id,
+            "music_prompt": self.music_prompt,
+            "lut_preset": self.lut_preset,
+            "subtitle_mode": self.subtitle_mode,
+            "delivery_aspect": self.delivery_aspect,
             "plan_json": self.plan_json,
             "shot_ids_json": self.shot_ids_json,
             "status": self.status,
@@ -593,32 +627,24 @@ class Repository:
 
             columns_cursor = await conn.execute("PRAGMA table_info(shots)")
             shot_columns = {str(col["name"]) for col in await columns_cursor.fetchall()}
-            has_anchor_column = "anchor_frame_asset_id" in shot_columns
+            ref_columns = ["start_frame_asset_id"]
+            if "anchor_frame_asset_id" in shot_columns:
+                ref_columns.append("anchor_frame_asset_id")
+            if "end_frame_asset_id" in shot_columns:
+                ref_columns.append("end_frame_asset_id")
 
-            if has_anchor_column:
-                active_cursor = await conn.execute(
-                    """
-                    SELECT t.id, t.status
-                    FROM takes AS t
-                    JOIN shots AS s ON s.id = t.shot_id
-                    WHERE (s.start_frame_asset_id = ? OR s.anchor_frame_asset_id = ?)
-                      AND t.status IN ('queued', 'preparing', 'running', 'postprocessing')
-                    LIMIT 1
-                    """,
-                    (asset_id, asset_id),
-                )
-            else:
-                active_cursor = await conn.execute(
-                    """
-                    SELECT t.id, t.status
-                    FROM takes AS t
-                    JOIN shots AS s ON s.id = t.shot_id
-                    WHERE s.start_frame_asset_id = ?
-                      AND t.status IN ('queued', 'preparing', 'running', 'postprocessing')
-                    LIMIT 1
-                    """,
-                    (asset_id,),
-                )
+            where_refs = " OR ".join(f"s.{col} = ?" for col in ref_columns)
+            active_cursor = await conn.execute(
+                f"""
+                SELECT t.id, t.status
+                FROM takes AS t
+                JOIN shots AS s ON s.id = t.shot_id
+                WHERE ({where_refs})
+                  AND t.status IN ('queued', 'preparing', 'running', 'postprocessing')
+                LIMIT 1
+                """,
+                tuple(asset_id for _ in ref_columns),
+            )
             active_row = await active_cursor.fetchone()
             if active_row is not None:
                 raise ConflictError(
@@ -627,20 +653,12 @@ class Repository:
                 )
 
             now = _utc_now_iso()
-            await conn.execute(
-                """
-                UPDATE shots
-                SET start_frame_asset_id = NULL, updated_at = ?
-                WHERE project_id = ? AND start_frame_asset_id = ?
-                """,
-                (now, project_id, asset_id),
-            )
-            if has_anchor_column:
+            for col in ref_columns:
                 await conn.execute(
-                    """
+                    f"""
                     UPDATE shots
-                    SET anchor_frame_asset_id = NULL, updated_at = ?
-                    WHERE project_id = ? AND anchor_frame_asset_id = ?
+                    SET {col} = NULL, updated_at = ?
+                    WHERE project_id = ? AND {col} = ?
                     """,
                     (now, project_id, asset_id),
                 )
@@ -667,6 +685,7 @@ class Repository:
         project_id: str,
         title: str,
         start_frame_asset_id: str | None = None,
+        end_frame_asset_id: str | None = None,
         anchor_frame_asset_id: str | None = None,
         parent_shot_id: str | None = None,
         parent_take_id: str | None = None,
@@ -696,6 +715,19 @@ class Repository:
                 if str(asset_row["project_id"]) != project_id:
                     raise ResourceOwnershipError(
                         f"Asset '{start_frame_asset_id}' does not belong to project '{project_id}'."
+                    )
+
+            if end_frame_asset_id is not None:
+                end_cursor = await conn.execute(
+                    "SELECT id, project_id FROM assets WHERE id = ?",
+                    (end_frame_asset_id,),
+                )
+                end_row = await end_cursor.fetchone()
+                if end_row is None:
+                    raise ResourceNotFoundError(f"Asset '{end_frame_asset_id}' was not found.")
+                if str(end_row["project_id"]) != project_id:
+                    raise ResourceOwnershipError(
+                        f"Asset '{end_frame_asset_id}' does not belong to project '{project_id}'."
                     )
 
             if anchor_frame_asset_id is not None:
@@ -763,83 +795,64 @@ class Repository:
                 order_row = await order_cursor.fetchone()
                 resolved_sort_order = int(order_row[0]) if order_row is not None else 0
 
+            columns_cursor = await conn.execute("PRAGMA table_info(shots)")
+            shot_columns = {str(col["name"]) for col in await columns_cursor.fetchall()}
+
+            insert_cols: list[str] = [
+                "id",
+                "project_id",
+                "title",
+                "sort_order",
+                "start_frame_asset_id",
+            ]
+            insert_vals: list[Any] = [
+                shot_id,
+                project_id,
+                title,
+                resolved_sort_order,
+                start_frame_asset_id,
+            ]
+            if "end_frame_asset_id" in shot_columns or end_frame_asset_id is not None:
+                insert_cols.append("end_frame_asset_id")
+                insert_vals.append(end_frame_asset_id)
+            if "anchor_frame_asset_id" in shot_columns or anchor_frame_asset_id is not None:
+                insert_cols.append("anchor_frame_asset_id")
+                insert_vals.append(anchor_frame_asset_id)
+
+            insert_cols.extend(
+                [
+                    "hero_take_id",
+                    "parent_shot_id",
+                    "parent_take_id",
+                    "prompt",
+                    "negative_prompt",
+                    "preset_id",
+                    "params_json",
+                    "created_at",
+                    "updated_at",
+                ]
+            )
+            insert_vals.extend(
+                [
+                    None,
+                    parent_shot_id,
+                    parent_take_id,
+                    prompt,
+                    negative_prompt,
+                    preset_id,
+                    params_json,
+                    now,
+                    now,
+                ]
+            )
+            col_list = ", ".join(insert_cols)
+            placeholders = ", ".join("?" for _ in insert_cols)
+
             try:
-                if anchor_frame_asset_id is not None:
-                    await conn.execute(
-                        """
-                        INSERT INTO shots (
-                            id,
-                            project_id,
-                            title,
-                            sort_order,
-                            start_frame_asset_id,
-                            anchor_frame_asset_id,
-                            hero_take_id,
-                            parent_shot_id,
-                            parent_take_id,
-                            prompt,
-                            negative_prompt,
-                            preset_id,
-                            params_json,
-                            created_at,
-                            updated_at
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            shot_id,
-                            project_id,
-                            title,
-                            resolved_sort_order,
-                            start_frame_asset_id,
-                            anchor_frame_asset_id,
-                            parent_shot_id,
-                            parent_take_id,
-                            prompt,
-                            negative_prompt,
-                            preset_id,
-                            params_json,
-                            now,
-                            now,
-                        ),
-                    )
-                else:
-                    await conn.execute(
-                        """
-                        INSERT INTO shots (
-                            id,
-                            project_id,
-                            title,
-                            sort_order,
-                            start_frame_asset_id,
-                            hero_take_id,
-                            parent_shot_id,
-                            parent_take_id,
-                            prompt,
-                            negative_prompt,
-                            preset_id,
-                            params_json,
-                            created_at,
-                            updated_at
-                        )
-                        VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            shot_id,
-                            project_id,
-                            title,
-                            resolved_sort_order,
-                            start_frame_asset_id,
-                            parent_shot_id,
-                            parent_take_id,
-                            prompt,
-                            negative_prompt,
-                            preset_id,
-                            params_json,
-                            now,
-                            now,
-                        ),
-                    )
+                await conn.execute(
+                    f"INSERT INTO shots ({col_list}) VALUES ({placeholders})",
+                    insert_vals,
+                )
             except sqlite3.IntegrityError as exc:
                 if "UNIQUE" in str(exc).upper():
                     raise ConflictError(
@@ -921,6 +934,20 @@ class Repository:
                 if str(asset_row["project_id"]) != shot_project_id:
                     raise ResourceOwnershipError(
                         f"Asset '{asset_id}' does not belong to project '{shot_project_id}'."
+                    )
+
+            if "end_frame_asset_id" in updates and updates["end_frame_asset_id"] is not None:
+                end_asset_id = str(updates["end_frame_asset_id"])
+                end_cursor = await conn.execute(
+                    "SELECT id, project_id FROM assets WHERE id = ?",
+                    (end_asset_id,),
+                )
+                end_row = await end_cursor.fetchone()
+                if end_row is None:
+                    raise ResourceNotFoundError(f"Asset '{end_asset_id}' was not found.")
+                if str(end_row["project_id"]) != shot_project_id:
+                    raise ResourceOwnershipError(
+                        f"Asset '{end_asset_id}' does not belong to project '{shot_project_id}'."
                     )
 
             if "anchor_frame_asset_id" in updates and updates["anchor_frame_asset_id"] is not None:
@@ -1382,6 +1409,12 @@ class Repository:
         engine_backend: str = "wan22_i2v",
         character_ref_asset_ids_json: str | None = None,
         character_ref_asset_ids: Sequence[str] | None = None,
+        voiceover_script: str | None = None,
+        voice_id: str = "bm_george",
+        music_prompt: str | None = None,
+        lut_preset: str = "none",
+        subtitle_mode: str = "off",
+        delivery_aspect: str = "source",
         plan_json: str | None = None,
         plan: Sequence[Any] | None = None,
         shot_ids_json: str | None = None,
@@ -1466,6 +1499,12 @@ class Repository:
                         audio_crossfade_ms,
                         engine_backend,
                         character_ref_asset_ids_json,
+                        voiceover_script,
+                        voice_id,
+                        music_prompt,
+                        lut_preset,
+                        subtitle_mode,
+                        delivery_aspect,
                         plan_json,
                         shot_ids_json,
                         status,
@@ -1480,7 +1519,8 @@ class Repository:
                         completed_at
                     )
                     VALUES (
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        ?, ?, ?, ?, ?, ?
                     )
                     """,
                     (
@@ -1497,6 +1537,12 @@ class Repository:
                         audio_crossfade_ms,
                         engine_backend,
                         resolved_char_refs_json,
+                        voiceover_script,
+                        voice_id,
+                        music_prompt,
+                        lut_preset,
+                        subtitle_mode,
+                        delivery_aspect,
                         resolved_plan_json,
                         resolved_shot_ids_json,
                         status,
@@ -1784,6 +1830,7 @@ class ShotRepository:
         title: str,
         shot_id: str | None = None,
         start_frame_asset_id: str | None = None,
+        end_frame_asset_id: str | None = None,
         anchor_frame_asset_id: str | None = None,
         parent_shot_id: str | None = None,
         parent_take_id: str | None = None,
@@ -1800,6 +1847,7 @@ class ShotRepository:
             project_id=project_id,
             title=title,
             start_frame_asset_id=start_frame_asset_id,
+            end_frame_asset_id=end_frame_asset_id,
             anchor_frame_asset_id=anchor_frame_asset_id,
             parent_shot_id=parent_shot_id,
             parent_take_id=parent_take_id,
@@ -1934,6 +1982,12 @@ class FilmJobRepository:
         engine_backend: str = "wan22_i2v",
         character_ref_asset_ids_json: str | None = None,
         character_ref_asset_ids: Sequence[str] | None = None,
+        voiceover_script: str | None = None,
+        voice_id: str = "bm_george",
+        music_prompt: str | None = None,
+        lut_preset: str = "none",
+        subtitle_mode: str = "off",
+        delivery_aspect: str = "source",
         plan_json: str | None = None,
         plan: Sequence[Any] | None = None,
         shot_ids_json: str | None = None,
@@ -1962,6 +2016,12 @@ class FilmJobRepository:
             engine_backend=engine_backend,
             character_ref_asset_ids_json=character_ref_asset_ids_json,
             character_ref_asset_ids=character_ref_asset_ids,
+            voiceover_script=voiceover_script,
+            voice_id=voice_id,
+            music_prompt=music_prompt,
+            lut_preset=lut_preset,
+            subtitle_mode=subtitle_mode,
+            delivery_aspect=delivery_aspect,
             plan_json=plan_json,
             plan=plan,
             shot_ids_json=shot_ids_json,

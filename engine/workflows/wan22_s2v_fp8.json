@@ -1,0 +1,164 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "wan2.2_s2v_14B_fp8_scaled.safetensors",
+      "weight_dtype": "default"
+    },
+    "_meta": {
+      "title": "Load Wan 2.2 S2V 14B FP8 Model"
+    }
+  },
+  "2": {
+    "class_type": "ModelSamplingSD3",
+    "inputs": {
+      "model": ["1", 0],
+      "shift": 8.0
+    },
+    "_meta": {
+      "title": "ModelSamplingSD3 Shift"
+    }
+  },
+  "3": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "type": "wan",
+      "device": "cpu"
+    },
+    "_meta": {
+      "title": "Load UMT5-XXL FP8 Text Encoder"
+    }
+  },
+  "4": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "wan_2.1_vae.safetensors"
+    },
+    "_meta": {
+      "title": "Load Wan 3D VAE"
+    }
+  },
+  "5": {
+    "class_type": "AudioEncoderLoader",
+    "inputs": {
+      "audio_encoder_name": "wav2vec2_large_english_fp16.safetensors"
+    },
+    "_meta": {
+      "title": "Load Wav2Vec2 Large English Audio Encoder"
+    }
+  },
+  "6": {
+    "class_type": "LoadAudio",
+    "inputs": {
+      "audio": "dialogue.wav"
+    },
+    "_meta": {
+      "title": "Load Dialogue Audio"
+    }
+  },
+  "7": {
+    "class_type": "AudioEncoderEncode",
+    "inputs": {
+      "audio_encoder": ["5", 0],
+      "audio": ["6", 0]
+    },
+    "_meta": {
+      "title": "Encode Dialogue Audio Features"
+    }
+  },
+  "8": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "portrait.png",
+      "upload": "image"
+    },
+    "_meta": {
+      "title": "Load Speaker Portrait Image"
+    }
+  },
+  "9": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["3", 0],
+      "text": "The speaker talks naturally to camera with synchronized lip movement, subtle blinks, and natural facial expression."
+    },
+    "_meta": {
+      "title": "Positive Prompt Conditioning"
+    }
+  },
+  "10": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": ["3", 0],
+      "text": "blurry, warped face, melting mouth, extra teeth, flickering, frozen lips, distortion"
+    },
+    "_meta": {
+      "title": "Negative Prompt Conditioning"
+    }
+  },
+  "11": {
+    "class_type": "WanSoundImageToVideo",
+    "inputs": {
+      "positive": ["9", 0],
+      "negative": ["10", 0],
+      "vae": ["4", 0],
+      "width": 768,
+      "height": 768,
+      "length": 77,
+      "batch_size": 1,
+      "audio_encoder_output": ["7", 0],
+      "ref_image": ["8", 0]
+    },
+    "_meta": {
+      "title": "Wan 2.2 Sound-Image-to-Video Conditioning"
+    }
+  },
+  "12": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": ["2", 0],
+      "seed": 42,
+      "steps": 20,
+      "cfg": 5.5,
+      "sampler_name": "uni_pc",
+      "scheduler": "simple",
+      "positive": ["11", 0],
+      "negative": ["11", 1],
+      "latent_image": ["11", 2],
+      "denoise": 1.0
+    },
+    "_meta": {
+      "title": "KSampler Wan 2.2 S2V Denoise"
+    }
+  },
+  "13": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["12", 0],
+      "vae": ["4", 0]
+    },
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "14": {
+    "class_type": "VHS_VideoCombine",
+    "inputs": {
+      "images": ["13", 0],
+      "audio": ["6", 0],
+      "frame_rate": 16,
+      "loop_count": 0,
+      "filename_prefix": "rigslate_s2v",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 18,
+      "save_metadata": true,
+      "pingpong": false,
+      "save_output": true
+    },
+    "_meta": {
+      "title": "Combine Lip-Sync Video and Audio (MP4)"
+    }
+  }
+}

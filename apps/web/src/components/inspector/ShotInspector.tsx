@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   Film,
+  Image as ImageIcon,
   Layers,
   Loader2,
   Lock,
@@ -17,12 +18,14 @@ import {
   Unlock,
   Upload,
   Volume2,
+  X,
 } from "lucide-react";
 import {
   type ChangeEvent,
   type KeyboardEvent,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -80,6 +83,14 @@ export interface ShotInspectorProps {
   sourceVideoAsset?: Asset | null;
   uploadingSourceVideo?: boolean;
   onUploadSourceVideo?: (file: File) => void;
+  endFrameAsset?: Asset | null;
+  uploadingEndFrame?: boolean;
+  onUploadEndFrame?: (file: File) => void;
+  onClearEndFrame?: () => void;
+  audioAssets?: readonly Asset[];
+  uploadingDialogueAudio?: boolean;
+  onUploadDialogueAudio?: (file: File) => void;
+  onVoiceoverSynthesized?: (asset: Asset) => void;
   onOpen3DCameraEditor?: (targetBackend: "uni3c_3dcam" | "recammaster_v2v") => void;
   activeTierId?: HardwareTierId;
   projectId?: string | null;
@@ -127,6 +138,7 @@ const ENGINE_BACKEND_OPTIONS: ReadonlyArray<{
   label: string;
 }> = [
   { value: "wan22_i2v", label: "Wan 2.2 Dual-Expert MoE (720p)" },
+  { value: "wan22_s2v", label: "Wan 2.2 S2V (Talking Lip-Sync)" },
   { value: "wan21_i2v", label: "Wan 2.1 14B 720p" },
   { value: "ltx_i2v", label: "LTX-2.3 2-Stage HD Native AV" },
   { value: "uni3c_3dcam", label: "Uni3C 3D Camera Path" },
@@ -530,6 +542,14 @@ export function ShotInspector({
   sourceVideoAsset = null,
   uploadingSourceVideo = false,
   onUploadSourceVideo,
+  endFrameAsset = null,
+  uploadingEndFrame = false,
+  onUploadEndFrame,
+  onClearEndFrame,
+  audioAssets = [],
+  uploadingDialogueAudio = false,
+  onUploadDialogueAudio,
+  onVoiceoverSynthesized,
   onOpen3DCameraEditor,
   activeTierId,
   projectId,
@@ -547,6 +567,7 @@ export function ShotInspector({
   const cameraHeadingId = `${baseId}-camera-heading`;
   const engineHeadingId = `${baseId}-engine-heading`;
   const engineBackendId = `${baseId}-engine-backend`;
+  const dialogueAudioSelectId = `${baseId}-dialogue-audio-select`;
   const audioHeadingId = `${baseId}-audio-heading`;
   const audioPromptId = `${baseId}-audio-prompt`;
   const voVoiceSelectId = `${baseId}-vo-voice-select`;
@@ -562,7 +583,11 @@ export function ShotInspector({
   const interpolateFpsHelperId = `${baseId}-interpolate-fps-helper`;
 
   const sourceVideoInputRef = useRef<HTMLInputElement | null>(null);
+  const endFrameInputRef = useRef<HTMLInputElement | null>(null);
+  const dialogueAudioInputRef = useRef<HTMLInputElement | null>(null);
   const voAbortRef = useRef<AbortController | null>(null);
+  const engineBackendRef = useRef<EngineBackend>(params.engine_backend);
+  engineBackendRef.current = params.engine_backend;
 
   const [negativeOpen, setNegativeOpen] = useState<boolean>(
     () => negativePrompt.trim().length > 0,
@@ -595,6 +620,8 @@ export function ShotInspector({
   }, []);
 
   const controlsDisabled = shot === null;
+  const isWan22I2v = params.engine_backend === "wan22_i2v";
+  const isWan22S2v = params.engine_backend === "wan22_s2v";
   const isRecamMaster = params.engine_backend === "recammaster_v2v";
   const isAdvanced3DBackend =
     params.engine_backend === "uni3c_3dcam" ||
@@ -605,10 +632,47 @@ export function ShotInspector({
   const hasSourceVideo = Boolean(
     sourceVideoAsset || params.source_video_asset_id,
   );
+  const selectedDialogueAudioId = params.dialogue_audio_asset_id ?? "";
+  const hasDialogueAudio = selectedDialogueAudioId.length > 0;
   const canRender =
     shot !== null &&
     !isRendering &&
-    (isRecamMaster ? hasSourceVideo : hasStartFrame);
+    (isRecamMaster
+      ? hasSourceVideo
+      : isWan22S2v
+        ? hasStartFrame && hasDialogueAudio
+        : hasStartFrame);
+
+  const availableDialogueAudioAssets = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Asset[] = [];
+    if (voResult?.asset && !seen.has(voResult.asset.id)) {
+      seen.add(voResult.asset.id);
+      list.push(voResult.asset);
+    }
+    for (const asset of audioAssets) {
+      if (
+        (asset.kind === "voiceover" || asset.kind === "music") &&
+        !seen.has(asset.id)
+      ) {
+        seen.add(asset.id);
+        list.push(asset);
+      }
+    }
+    return list;
+  }, [audioAssets, voResult]);
+
+  const selectedDialogueAsset = useMemo(
+    () =>
+      selectedDialogueAudioId
+        ? (availableDialogueAudioAssets.find(
+            (asset) => asset.id === selectedDialogueAudioId,
+          ) ?? null)
+        : null,
+    [availableDialogueAudioAssets, selectedDialogueAudioId],
+  );
+  const hasUnknownSelectedDialogueId =
+    selectedDialogueAudioId.length > 0 && selectedDialogueAsset === null;
   const hasNegativePrompt = negativePrompt.trim().length > 0;
   const trajectoryFrameCount = Array.isArray(params.camera_trajectory)
     ? params.camera_trajectory.length
@@ -797,6 +861,39 @@ export function ShotInspector({
     event.target.value = "";
   };
 
+  const handleTriggerEndFrameUpload = () => {
+    endFrameInputRef.current?.click();
+  };
+
+  const handleEndFrameFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) {
+      onUploadEndFrame?.(file);
+    }
+    event.target.value = "";
+  };
+
+  const handleTriggerDialogueAudioUpload = () => {
+    dialogueAudioInputRef.current?.click();
+  };
+
+  const handleDialogueAudioFileChange = (
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    if (file) {
+      onUploadDialogueAudio?.(file);
+    }
+    event.target.value = "";
+  };
+
+  const handleDialogueAudioSelectChange = (
+    event: ChangeEvent<HTMLSelectElement>,
+  ) => {
+    const value = event.target.value;
+    onParamsChange({ dialogue_audio_asset_id: value.length > 0 ? value : null });
+  };
+
   const handleUpscaleChange = (event: ChangeEvent<HTMLInputElement>) => {
     onParamsChange({ upscale_2x: event.target.checked });
   };
@@ -871,6 +968,10 @@ export function ShotInspector({
       );
       if (!controller.signal.aborted) {
         setVoResult(response);
+        onVoiceoverSynthesized?.(response.asset);
+        if (engineBackendRef.current === "wan22_s2v") {
+          onParamsChange({ dialogue_audio_asset_id: response.asset.id });
+        }
       }
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
@@ -1738,6 +1839,280 @@ export function ShotInspector({
             )}
           </div>
 
+          {isWan22I2v && (
+            <div
+              data-testid="inspector-flf2v-section"
+              className="space-y-2.5 rounded-xl border border-white/[0.06] bg-[#0B0C10]/85 p-3"
+            >
+              <input
+                ref={endFrameInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                aria-label="Upload end frame image"
+                tabIndex={-1}
+                disabled={controlsDisabled || uploadingEndFrame}
+                onChange={handleEndFrameFileChange}
+                className="sr-only"
+              />
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-[#D8DDE7]">
+                  <ImageIcon
+                    className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">End Frame (FLF2V)</span>
+                </span>
+                <span
+                  data-testid="inspector-flf2v-status"
+                  className={[
+                    "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium",
+                    endFrameAsset
+                      ? "bg-[#3FB97C]/15 text-[#6FD9A1]"
+                      : "bg-white/[0.06] text-[#A6AEBD]",
+                  ].join(" ")}
+                >
+                  {endFrameAsset && (
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#3FB97C]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {endFrameAsset ? "Active: Frame A -> B" : "Optional"}
+                  </span>
+                </span>
+              </div>
+
+              {endFrameAsset ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.06] bg-[#111318] p-2">
+                    <img
+                      src={endFrameAsset.media_url}
+                      alt={shot ? `${shot.title} end frame` : "Shot end frame"}
+                      className="h-12 w-20 shrink-0 rounded-lg bg-[#08090C] object-cover ring-1 ring-white/[0.08]"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className="truncate text-xs font-medium text-[#F2F4F8]"
+                        title={extractFilename(
+                          endFrameAsset.rel_path,
+                          "end_frame.png",
+                        )}
+                      >
+                        {extractFilename(endFrameAsset.rel_path, "end_frame.png")}
+                      </p>
+                      <p className="font-mono-tabular mt-0.5 text-[11px] text-[#8E95A4]">
+                        {formatAssetResolution(
+                          endFrameAsset.width,
+                          endFrameAsset.height,
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={controlsDisabled || uploadingEndFrame}
+                      aria-busy={uploadingEndFrame || undefined}
+                      onClick={handleTriggerEndFrameUpload}
+                      className={`${SECONDARY_ACTION_CLASSES} min-h-[44px] sm:min-h-[36px] flex-1`}
+                    >
+                      {uploadingEndFrame ? (
+                        <Loader2
+                          className="h-3.5 w-3.5 shrink-0 animate-spin"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Upload
+                          className="h-3.5 w-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>Replace End Frame</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={controlsDisabled || uploadingEndFrame}
+                      onClick={() => onClearEndFrame?.()}
+                      className={[
+                        "inline-flex min-h-[44px] sm:min-h-[36px] shrink-0 items-center justify-center gap-1 rounded-xl",
+                        "border border-white/[0.07] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-[#D8DDE7]",
+                        "transition-colors select-none",
+                        "enabled:hover:border-[#E04F5F]/40 enabled:hover:bg-[#E04F5F]/12 enabled:hover:text-[#F48C98]",
+                        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]",
+                        "disabled:cursor-not-allowed disabled:opacity-45",
+                      ].join(" ")}
+                    >
+                      <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Clear</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={controlsDisabled || uploadingEndFrame}
+                  aria-busy={uploadingEndFrame || undefined}
+                  onClick={handleTriggerEndFrameUpload}
+                  className={`${SECONDARY_ACTION_CLASSES} min-h-[44px] sm:min-h-[36px] w-full`}
+                >
+                  {uploadingEndFrame ? (
+                    <Loader2
+                      className="h-3.5 w-3.5 shrink-0 animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Upload
+                      className="h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>Set End Frame</span>
+                </button>
+              )}
+
+              <p className="text-[11px] leading-snug text-[#9CA3B2]">
+                Transition smoothly from Start Frame A to End Frame B using Wan
+                2.2 Dual-Expert MoE (0 GB extra download).
+              </p>
+            </div>
+          )}
+
+          {isWan22S2v && (
+            <div
+              data-testid="inspector-s2v-section"
+              className="space-y-2.5 rounded-xl border border-white/[0.06] bg-[#0B0C10]/85 p-3"
+            >
+              <input
+                ref={dialogueAudioInputRef}
+                type="file"
+                accept="audio/wav,audio/mpeg,audio/mp3,.wav,.mp3"
+                aria-label="Upload dialogue audio file"
+                tabIndex={-1}
+                disabled={controlsDisabled || uploadingDialogueAudio}
+                onChange={handleDialogueAudioFileChange}
+                className="sr-only"
+              />
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-[#D8DDE7]">
+                  <Mic
+                    className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">Dialogue Lip-Sync Audio</span>
+                </span>
+                <span
+                  data-testid="inspector-s2v-status"
+                  className={[
+                    "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium",
+                    hasDialogueAudio
+                      ? "bg-[#3FB97C]/15 text-[#6FD9A1]"
+                      : "bg-[#E2A93B]/15 text-[#F0C05E]",
+                  ].join(" ")}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      hasDialogueAudio ? "bg-[#3FB97C]" : "bg-[#E2A93B]"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{hasDialogueAudio ? "Attached" : "Required"}</span>
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor={dialogueAudioSelectId}
+                  className="block text-[11px] text-[#9CA3B2]"
+                >
+                  Dialogue Audio Track
+                </label>
+                <select
+                  id={dialogueAudioSelectId}
+                  data-testid="inspector-s2v-audio-select"
+                  aria-label="Dialogue Audio Track"
+                  value={selectedDialogueAudioId}
+                  disabled={controlsDisabled || uploadingDialogueAudio}
+                  onChange={handleDialogueAudioSelectChange}
+                  className={NATIVE_SELECT_CLASSES}
+                >
+                  <option value="" className="bg-[#171A21] text-[#9CA3B2]">
+                    Select dialogue track...
+                  </option>
+                  {hasUnknownSelectedDialogueId && (
+                    <option
+                      value={selectedDialogueAudioId}
+                      className="bg-[#171A21] text-[#F2F4F8]"
+                    >
+                      {`Attached track (${selectedDialogueAudioId})`}
+                    </option>
+                  )}
+                  {availableDialogueAudioAssets.map((asset) => {
+                    const fileLabel = extractFilename(
+                      asset.rel_path,
+                      "dialogue_track.wav",
+                    );
+                    const kindLabel =
+                      asset.kind === "voiceover" ? "Voiceover" : "Music";
+                    const durLabel =
+                      asset.duration_ms !== null && asset.duration_ms > 0
+                        ? ` | ${formatDurationMs(asset.duration_ms)}`
+                        : "";
+                    return (
+                      <option
+                        key={asset.id}
+                        value={asset.id}
+                        className="bg-[#171A21] text-[#F2F4F8]"
+                      >
+                        {`${fileLabel} (${kindLabel}${durLabel})`}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              {selectedDialogueAsset && (
+                <audio
+                  data-testid="inspector-s2v-audio-preview"
+                  controls
+                  preload="metadata"
+                  src={selectedDialogueAsset.media_url}
+                  className="h-9 w-full max-w-full"
+                />
+              )}
+
+              <button
+                type="button"
+                disabled={controlsDisabled || uploadingDialogueAudio}
+                aria-busy={uploadingDialogueAudio || undefined}
+                onClick={handleTriggerDialogueAudioUpload}
+                className={`${SECONDARY_ACTION_CLASSES} min-h-[44px] sm:min-h-[36px] w-full`}
+              >
+                {uploadingDialogueAudio ? (
+                  <Loader2
+                    className="h-3.5 w-3.5 shrink-0 animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Upload
+                    className="h-3.5 w-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
+                <span>Upload Dialogue WAV/MP3</span>
+              </button>
+
+              <p className="text-[11px] leading-snug text-[#9CA3B2]">
+                Select a project voiceover or upload a WAV/MP3 track to drive
+                talking-character lip-sync.
+              </p>
+            </div>
+          )}
+
           {showAdvancedVramNotice && (
             <div
               role="status"
@@ -2141,6 +2516,31 @@ export function ShotInspector({
                   src={voResult.asset.media_url}
                   className="h-9 w-full max-w-full"
                 />
+                {isWan22S2v && (
+                  <button
+                    type="button"
+                    data-testid="inspector-vo-use-lipsync-btn"
+                    aria-pressed={
+                      params.dialogue_audio_asset_id === voResult.asset.id
+                    }
+                    disabled={controlsDisabled}
+                    onClick={() =>
+                      onParamsChange({
+                        dialogue_audio_asset_id: voResult.asset.id,
+                      })
+                    }
+                    className={[
+                      "inline-flex min-h-[44px] sm:min-h-[34px] w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors",
+                      "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]",
+                      "disabled:cursor-not-allowed disabled:opacity-45",
+                      params.dialogue_audio_asset_id === voResult.asset.id
+                        ? "border-[#3FB97C]/40 bg-[#3FB97C]/15 text-[#A7E6C4]"
+                        : "border-[#E05A2B]/40 bg-[#E05A2B]/14 text-[#F5B197] enabled:hover:border-[#E05A2B]/70 enabled:hover:bg-[#E05A2B]/22 enabled:hover:text-white",
+                    ].join(" ")}
+                  >
+                    <span>Use for Lip-Sync</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -2356,6 +2756,10 @@ export function ShotInspector({
         ) : isRecamMaster && !hasSourceVideo ? (
           <p className="text-center text-[11px] text-[#8E95A4]">
             Upload a source video clip to enable Re-Camera rendering.
+          </p>
+        ) : isWan22S2v && !hasDialogueAudio ? (
+          <p className="text-center text-[11px] text-[#8E95A4]">
+            Attach or synthesize a dialogue track to render lip-sync.
           </p>
         ) : !isRecamMaster && !hasStartFrame ? (
           <p className="text-center text-[11px] text-[#8E95A4]">

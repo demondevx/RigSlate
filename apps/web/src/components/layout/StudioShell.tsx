@@ -22,6 +22,7 @@ import {
   useState,
 } from "react";
 import { deleteCustomPreset } from "../../api/advancedControlsClient";
+import { uploadProjectAudio } from "../../api/audioClient";
 import {
   RigSlateApiError,
   type TakeExportFormat,
@@ -485,6 +486,13 @@ export function StudioShell() {
     () => assets.filter((asset) => asset.kind === "character_ref"),
     [assets],
   );
+  const audioAssets = useMemo(
+    () =>
+      assets.filter(
+        (asset) => asset.kind === "voiceover" || asset.kind === "music",
+      ),
+    [assets],
+  );
 
   const effectiveShotId = useMemo(() => {
     if (selectedShotId && shots.some((shot) => shot.id === selectedShotId)) {
@@ -879,6 +887,143 @@ export function StudioShell() {
     },
   });
 
+  const uploadEndFrameMutation = useMutation({
+    mutationFn: async (file: File) => {
+      if (!effectiveProjectId || !activeShot) {
+        throw new Error(
+          "Select or create a shot before uploading an end frame.",
+        );
+      }
+      const uploaded = await uploadAsset(
+        effectiveProjectId,
+        file,
+        "start_frame",
+      );
+      const updatedShot = await updateShot(activeShot.id, {
+        end_frame_asset_id: uploaded.id,
+      });
+      return { projectId: effectiveProjectId, uploaded, updatedShot };
+    },
+    onSuccess: ({ projectId, uploaded, updatedShot }) => {
+      setApiError(null);
+      queryClient.setQueryData<Asset[]>(["assets", projectId], (previous) => {
+        if (!previous) {
+          return [uploaded];
+        }
+        if (previous.some((item) => item.id === uploaded.id)) {
+          return previous;
+        }
+        return [...previous, uploaded];
+      });
+      queryClient.setQueryData<Shot[]>(["shots", projectId], (previous) => {
+        if (!previous) {
+          return [updatedShot];
+        }
+        return previous.map((item) =>
+          item.id === updatedShot.id ? updatedShot : item,
+        );
+      });
+      void queryClient.invalidateQueries({ queryKey: ["assets", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["shots", projectId] });
+      setStageNotice("Attached End Frame B for FLF2V transition.");
+    },
+    onError: (error) => {
+      setApiError(normalizeError(error));
+    },
+  });
+
+  const clearEndFrameMutation = useMutation({
+    mutationFn: async () => {
+      if (!activeShot) {
+        throw new Error("Select a shot before clearing its end frame.");
+      }
+      return updateShot(activeShot.id, { clear_end_frame: true });
+    },
+    onSuccess: (updatedShot) => {
+      setApiError(null);
+      queryClient.setQueryData<Shot[]>(
+        ["shots", updatedShot.project_id],
+        (previous) => {
+          if (!previous) {
+            return [updatedShot];
+          }
+          return previous.map((item) =>
+            item.id === updatedShot.id ? updatedShot : item,
+          );
+        },
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["shots", updatedShot.project_id],
+      });
+      setStageNotice("Cleared End Frame B from shot.");
+    },
+    onError: (error) => {
+      setApiError(normalizeError(error));
+    },
+  });
+
+  const uploadDialogueAudioMutation = useMutation({
+    mutationFn: async (file: File) => {
+      if (!effectiveProjectId) {
+        throw new Error(
+          "Select or create a project before uploading dialogue audio.",
+        );
+      }
+      const uploaded = await uploadProjectAudio(
+        effectiveProjectId,
+        file,
+        "voiceover",
+      );
+      return { projectId: effectiveProjectId, uploaded };
+    },
+    onSuccess: ({ projectId, uploaded }) => {
+      setApiError(null);
+      const nextParams: ShotParams = {
+        ...(activeShot?.params ?? DEFAULT_SHOT_PARAMS),
+        ...draft.params,
+        dialogue_audio_asset_id: uploaded.id,
+      };
+      setDraft((prev) => ({
+        ...prev,
+        params: {
+          ...prev.params,
+          dialogue_audio_asset_id: uploaded.id,
+        },
+      }));
+      setDraftDirty(true);
+
+      if (activeShot) {
+        updateShotMutation.mutate({
+          shotId: activeShot.id,
+          payload: {
+            prompt: draft.prompt,
+            negative_prompt: draft.negativePrompt,
+            preset_id: draft.presetId,
+            params: nextParams,
+          },
+        });
+      }
+
+      queryClient.setQueryData<Asset[]>(["assets", projectId], (previous) => {
+        if (!previous) {
+          return [uploaded];
+        }
+        if (previous.some((item) => item.id === uploaded.id)) {
+          return previous;
+        }
+        return [...previous, uploaded];
+      });
+      void queryClient.invalidateQueries({ queryKey: ["assets", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["shots", projectId] });
+      const filename =
+        uploaded.rel_path.split(/[\\/]/).pop() || "dialogue audio";
+      setStageNotice(`Attached dialogue track (${filename}) for lip-sync.`);
+    },
+    onError: (error) => {
+      setApiError(normalizeError(error));
+    },
+  });
+
   const deleteCustomPresetMutation = useMutation({
     mutationFn: (preset: CameraPreset) => deleteCustomPreset(preset.id),
     onSuccess: (_data, deletedPreset) => {
@@ -1156,6 +1301,15 @@ export function StudioShell() {
     return assetById.get(activeShot.start_frame_asset_id) ?? null;
   }, [activeShot, assetById]);
 
+  const endFrameAsset = useMemo(() => {
+    if (!activeShot?.end_frame_asset_id) {
+      return null;
+    }
+    return assetById.get(activeShot.end_frame_asset_id) ?? null;
+  }, [activeShot, assetById]);
+
+  const endFrameUrl = endFrameAsset?.media_url ?? null;
+
   const sourceVideoAsset = useMemo(() => {
     if (!draft.params.source_video_asset_id) {
       return null;
@@ -1166,7 +1320,10 @@ export function StudioShell() {
   const hasRenderInput =
     draft.params.engine_backend === "recammaster_v2v"
       ? Boolean(sourceVideoAsset || draft.params.source_video_asset_id)
-      : Boolean(startFrameAsset);
+      : draft.params.engine_backend === "wan22_s2v"
+        ? Boolean(startFrameAsset) &&
+          Boolean(draft.params.dialogue_audio_asset_id)
+        : Boolean(startFrameAsset);
 
   const completedTakes = useMemo(
     () => takes.filter((take) => take.status === "completed" && Boolean(take.media_url)),
@@ -1745,6 +1902,49 @@ export function StudioShell() {
       );
     },
     [activeShot, draft, updateShotMutation],
+  );
+
+  const handleUploadEndFrame = useCallback(
+    (file: File) => {
+      uploadEndFrameMutation.mutate(file);
+    },
+    [uploadEndFrameMutation],
+  );
+
+  const handleClearEndFrame = useCallback(() => {
+    clearEndFrameMutation.mutate();
+  }, [clearEndFrameMutation]);
+
+  const handleUploadDialogueAudio = useCallback(
+    (file: File) => {
+      uploadDialogueAudioMutation.mutate(file);
+    },
+    [uploadDialogueAudioMutation],
+  );
+
+  const handleVoiceoverSynthesized = useCallback(
+    (asset: Asset) => {
+      const targetProjectId = effectiveProjectId ?? asset.project_id;
+      if (!targetProjectId) {
+        return;
+      }
+      queryClient.setQueryData<Asset[]>(
+        ["assets", targetProjectId],
+        (previous) => {
+          if (!previous) {
+            return [asset];
+          }
+          if (previous.some((item) => item.id === asset.id)) {
+            return previous;
+          }
+          return [...previous, asset];
+        },
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["assets", targetProjectId],
+      });
+    },
+    [effectiveProjectId, queryClient],
   );
 
   const handleRenderClick = useCallback(() => {
@@ -2698,6 +2898,9 @@ export function StudioShell() {
                     }
                     uploadingStartFrame={uploadStartFrameMutation.isPending}
                     onGenerateStartFrame={() => setStartFrameModalOpen(true)}
+                    endFrameUrl={endFrameUrl}
+                    onUploadEndFrame={handleUploadEndFrame}
+                    onClearEndFrame={handleClearEndFrame}
                     onToggleHero={handleToggleHeroTake}
                     onExtendTake={(take) => extendTakeMutation.mutate(take)}
                     extendingTake={extendTakeMutation.isPending}
@@ -2802,10 +3005,19 @@ export function StudioShell() {
                 onUploadSourceVideo={(file) =>
                   uploadSourceVideoMutation.mutate(file)
                 }
+                endFrameAsset={endFrameAsset}
+                uploadingEndFrame={uploadEndFrameMutation.isPending}
+                onUploadEndFrame={handleUploadEndFrame}
+                onClearEndFrame={handleClearEndFrame}
+                audioAssets={audioAssets}
+                uploadingDialogueAudio={uploadDialogueAudioMutation.isPending}
+                onUploadDialogueAudio={handleUploadDialogueAudio}
+                onVoiceoverSynthesized={handleVoiceoverSynthesized}
                 onOpen3DCameraEditor={(backend) =>
                   setCameraEditorTarget(backend)
                 }
                 activeTierId={activeTierId}
+                projectId={effectiveProjectId}
               />
             </aside>
           </main>

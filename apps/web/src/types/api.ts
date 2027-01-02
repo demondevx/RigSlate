@@ -44,7 +44,8 @@ export type EngineBackend =
   | "wan21_i2v"
   | "ltx_i2v"
   | "uni3c_3dcam"
-  | "recammaster_v2v";
+  | "recammaster_v2v"
+  | "wan22_s2v";
 
 export type LensMm = 24 | 35 | 50 | 85;
 
@@ -70,6 +71,8 @@ export type VisualStyle =
 export type AudioMode = "off" | "mmaudio" | "ltx_native";
 
 export type AudioCrossfadeMs = 0 | 150 | 300;
+
+export type SubtitleMode = "off" | "srt" | "burn";
 
 export type OutputResolution = "480p" | "720p" | "1080p" | "2k";
 
@@ -114,6 +117,12 @@ export interface FilmPlanRequest {
   engine_backend: EngineBackend;
   character_ref_asset_ids: string[];
   tier_override?: HardwareTierId | null;
+  voiceover_script?: string | null;
+  voice_id?: string;
+  music_prompt?: string | null;
+  lut_preset?: LutPreset;
+  subtitle_mode?: SubtitleMode;
+  delivery_aspect?: DeliveryAspect;
 }
 
 export interface FilmPlanOut {
@@ -133,6 +142,12 @@ export interface FilmPlanOut {
   estimated_minutes_label: string;
   character_ref_asset_ids: string[];
   shots: PlannedShotBeat[];
+  voiceover_script?: string | null;
+  voice_id?: string;
+  music_prompt?: string | null;
+  lut_preset?: LutPreset;
+  subtitle_mode?: SubtitleMode;
+  delivery_aspect?: DeliveryAspect;
 }
 
 export type FilmGenerateRequest = FilmPlanRequest & {
@@ -166,6 +181,12 @@ export interface FilmJobOut {
   created_at: string;
   updated_at: string;
   completed_at: string | null;
+  voiceover_script?: string | null;
+  voice_id?: string;
+  music_prompt?: string | null;
+  lut_preset?: LutPreset;
+  subtitle_mode?: SubtitleMode;
+  delivery_aspect?: DeliveryAspect;
 }
 
 export interface PromptPolishRequest {
@@ -224,6 +245,7 @@ export interface ShotParams {
   crop_box: Record<string, number> | null;
   camera_trajectory: Array<Record<string, unknown>> | null;
   source_video_asset_id: string | null;
+  dialogue_audio_asset_id?: string | null;
   character_ref_asset_ids: string[];
   simulate_oom: boolean;
 }
@@ -263,16 +285,21 @@ export interface Asset {
 export interface ShotCreate {
   title: string;
   start_frame_asset_id?: string | null;
+  end_frame_asset_id?: string | null;
   prompt?: string;
   negative_prompt?: string;
   preset_id?: string;
   params?: Partial<ShotParams>;
 }
 
+export type ShotCreateRequest = ShotCreate;
+
 export interface ShotUpdate {
   title?: string | null;
   sort_order?: number | null;
   start_frame_asset_id?: string | null;
+  end_frame_asset_id?: string | null;
+  clear_end_frame?: boolean;
   hero_take_id?: string | null;
   prompt?: string | null;
   negative_prompt?: string | null;
@@ -280,12 +307,15 @@ export interface ShotUpdate {
   params?: Partial<ShotParams> | null;
 }
 
+export type ShotUpdateRequest = ShotUpdate;
+
 export interface Shot {
   id: string;
   project_id: string;
   title: string;
   sort_order: number;
   start_frame_asset_id: string | null;
+  end_frame_asset_id?: string | null;
   hero_take_id: string | null;
   parent_shot_id?: string | null;
   parent_take_id?: string | null;

@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from rigslate_server.audio.kokoro_tts import KOKORO_VOICES
 from rigslate_server.compiler.workflow_compiler import build_grounded_ambient_audio_prompt
 from rigslate_server.errors import RequestValidationError
 from rigslate_server.schemas import (
@@ -23,6 +24,10 @@ from rigslate_server.schemas import (
 MAX_FILM_SHOTS = 36
 START_FRAME_OVERHEAD_SEC = 8
 FINAL_STITCH_OVERHEAD_SEC = 2
+VOICEOVER_SYNTHESIS_OVERHEAD_SEC = 4
+MUSIC_GEN_OVERHEAD_HIGH_VRAM_SEC = 22
+MUSIC_GEN_OVERHEAD_LOW_VRAM_SEC = 45
+_KNOWN_KOKORO_VOICE_IDS: frozenset[str] = frozenset(profile.voice_id for profile in KOKORO_VOICES)
 _SHORT_BEAT_DURATION_SCALE = 0.65
 _MAX_CORE_PROMPT_CHARS = 1600
 _MAX_AUDIO_PROMPT_CHARS = 950
@@ -342,11 +347,61 @@ def estimate_beat_seconds(
     return render_sec + start_frame_sec
 
 
-def estimate_film_total_seconds(beats: Sequence[PlannedShotBeat]) -> int:
-    """Sum all beat estimates and add final FFmpeg stitching overhead."""
+def _clean_optional_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned if cleaned else None
+
+
+def validate_film_voice_id(voice_id: str, *, require_known: bool = False) -> str:
+    """Validate and normalize the Kokoro narrator voice ID for a film plan or job."""
+    cleaned = voice_id.strip()
+    if not cleaned:
+        raise RequestValidationError("voice_id must not be blank.")
+    if require_known and cleaned not in _KNOWN_KOKORO_VOICE_IDS:
+        valid = ", ".join(sorted(_KNOWN_KOKORO_VOICE_IDS))
+        raise RequestValidationError(f"Unsupported voice_id '{cleaned}'. Choose one of: {valid}.")
+    return cleaned
+
+
+def estimate_audio_post_seconds(
+    *,
+    tier_id: HardwareTierId,
+    has_voiceover: bool = False,
+    has_music: bool = False,
+) -> int:
+    """Estimate calibrated seconds for Kokoro CPU narration and ACE-Step music generation."""
+    extra_sec = 0
+    if has_voiceover:
+        extra_sec += VOICEOVER_SYNTHESIS_OVERHEAD_SEC
+    if has_music:
+        extra_sec += (
+            MUSIC_GEN_OVERHEAD_LOW_VRAM_SEC
+            if tier_id in _LOW_VRAM_TIERS
+            else MUSIC_GEN_OVERHEAD_HIGH_VRAM_SEC
+        )
+    return extra_sec
+
+
+def estimate_film_total_seconds(
+    beats: Sequence[PlannedShotBeat],
+    *,
+    tier_id: HardwareTierId = "tier_std_16g",
+    has_voiceover: bool = False,
+    has_music: bool = False,
+) -> int:
+    """Sum all beat estimates and add audio generation and final FFmpeg stitching overhead."""
     if not beats:
         return 0
-    return sum(beat.estimated_seconds for beat in beats) + FINAL_STITCH_OVERHEAD_SEC
+    audio_extra_sec = estimate_audio_post_seconds(
+        tier_id=tier_id,
+        has_voiceover=has_voiceover,
+        has_music=has_music,
+    )
+    return (
+        sum(beat.estimated_seconds for beat in beats) + audio_extra_sec + FINAL_STITCH_OVERHEAD_SEC
+    )
 
 
 def format_eta_label(total_seconds: int) -> str:
@@ -565,6 +620,13 @@ def plan_film_storyboard(
         audio_mode=request.audio_mode,
     )
 
+    cleaned_voiceover_script = _clean_optional_text(request.voiceover_script)
+    cleaned_music_prompt = _clean_optional_text(request.music_prompt)
+    resolved_voice_id = validate_film_voice_id(
+        request.voice_id,
+        require_known=cleaned_voiceover_script is not None,
+    )
+
     durations = compute_beat_durations(request.target_duration_sec)
     templates = _select_templates_for_count(len(durations))
     core_prompt = _trim_prompt_text(cleaned_prompt, _MAX_CORE_PROMPT_CHARS)
@@ -627,7 +689,12 @@ def plan_film_storyboard(
             )
         )
 
-    total_eta_sec = estimate_film_total_seconds(beats)
+    total_eta_sec = estimate_film_total_seconds(
+        beats,
+        tier_id=tier_id,
+        has_voiceover=cleaned_voiceover_script is not None,
+        has_music=cleaned_music_prompt is not None,
+    )
     actual_duration_sec = sum(beat.duration_sec for beat in beats)
     title = derive_film_title(cleaned_prompt, request.title)
 
@@ -647,5 +714,11 @@ def plan_film_storyboard(
         estimated_total_seconds=total_eta_sec,
         estimated_minutes_label=format_eta_label(total_eta_sec),
         character_ref_asset_ids=list(request.character_ref_asset_ids),
+        voiceover_script=cleaned_voiceover_script,
+        voice_id=resolved_voice_id,
+        music_prompt=cleaned_music_prompt,
+        lut_preset=request.lut_preset,
+        subtitle_mode=request.subtitle_mode,
+        delivery_aspect=request.delivery_aspect,
         shots=beats,
     )

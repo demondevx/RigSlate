@@ -62,6 +62,9 @@ ENGINE_BACKEND_WAN = "wan22_i2v"
 ENGINE_BACKEND_LTX = "ltx_i2v"
 ENGINE_BACKEND_UNI3C = "uni3c_3dcam"
 ENGINE_BACKEND_RECAMMASTER = "recammaster_v2v"
+ENGINE_BACKEND_S2V = "wan22_s2v"
+JOB_KIND_FLF2V = "wan22_flf2v"
+JOB_KIND_S2V = "wan22_s2v"
 MAX_TRAJECTORY_OVERLAY_POINTS = 32
 MOTION_OVERSCAN_FACTOR = 1.36
 ACCENT_CORAL = (224, 90, 43)
@@ -194,6 +197,10 @@ class _RenderMeta:
     trajectory_points: tuple[tuple[float, float], ...] = ()
     source_video_filename: str | None = None
     prompt: str = ""
+    job_kind: str = ""
+    end_frame_ref: str | None = None
+    dialogue_audio_ref: str | None = None
+    has_native_audio: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,14 +307,123 @@ def _resolve_duration_sec(raw_frame_count: Any, fps: int) -> float:
     return round(min(2.0, max(0.5, frame_count / fps)), 3)
 
 
+def _resolve_s2v_duration_sec(raw_frame_count: Any, fps: int) -> float:
+    if raw_frame_count is None:
+        return DEFAULT_DURATION_SEC
+    try:
+        frame_count = int(raw_frame_count)
+    except (TypeError, ValueError):
+        return DEFAULT_DURATION_SEC
+    if frame_count <= 0:
+        return DEFAULT_DURATION_SEC
+    return round(min(6.0, max(0.5, frame_count / fps)), 4)
+
+
+def _detect_job_kind(graph: dict[str, Any], meta: dict[str, Any], engine_backend: str) -> str:
+    raw_kind = meta.get("job_kind")
+    if isinstance(raw_kind, str) and raw_kind.strip():
+        return raw_kind.strip().lower()
+    if engine_backend == ENGINE_BACKEND_S2V:
+        return JOB_KIND_S2V
+    for key, node in graph.items():
+        if str(key).startswith("_") or not isinstance(node, dict):
+            continue
+        cls_type = node.get("class_type")
+        if cls_type == "WanSoundImageToVideo":
+            return JOB_KIND_S2V
+        if cls_type == "WanFirstLastFrameToVideo":
+            return JOB_KIND_FLF2V
+    return ""
+
+
+def _resolve_linked_image_input(graph: dict[str, Any], ref: Any) -> str | None:
+    if not (isinstance(ref, list) and len(ref) == 2 and isinstance(ref[0], str)):
+        return None
+    target_node = graph.get(ref[0])
+    if not isinstance(target_node, dict) or target_node.get("class_type") != "LoadImage":
+        return None
+    inputs = target_node.get("inputs")
+    if isinstance(inputs, dict):
+        image_val = inputs.get("image")
+        if isinstance(image_val, str) and image_val.strip():
+            return image_val.strip()
+    return None
+
+
+def _find_end_frame_ref(graph: dict[str, Any], meta: dict[str, Any]) -> str | None:
+    for key in ("end_frame", "end_frame_name", "end_frame_filename", "end_frame_path"):
+        candidate = meta.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+
+    for key, node in graph.items():
+        if str(key).startswith("_") or not isinstance(node, dict):
+            continue
+        if node.get("class_type") == "WanFirstLastFrameToVideo":
+            inputs = node.get("inputs")
+            if isinstance(inputs, dict):
+                resolved = _resolve_linked_image_input(graph, inputs.get("end_image"))
+                if resolved is not None:
+                    return resolved
+
+    node_26 = graph.get("26")
+    if isinstance(node_26, dict) and node_26.get("class_type") == "LoadImage":
+        inputs = node_26.get("inputs")
+        if isinstance(inputs, dict):
+            image_val = inputs.get("image")
+            if isinstance(image_val, str) and image_val.strip():
+                return image_val.strip()
+    return None
+
+
+def _find_dialogue_audio_ref(graph: dict[str, Any], meta: dict[str, Any]) -> str | None:
+    for key in (
+        "dialogue_audio",
+        "dialogue_audio_name",
+        "dialogue_audio_filename",
+        "dialogue_audio_path",
+    ):
+        candidate = meta.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+
+    for key, node in graph.items():
+        if str(key).startswith("_") or not isinstance(node, dict):
+            continue
+        if node.get("class_type") != "LoadAudio":
+            continue
+        inputs = node.get("inputs")
+        if isinstance(inputs, dict):
+            audio_val = inputs.get("audio")
+            if isinstance(audio_val, str) and audio_val.strip():
+                return audio_val.strip()
+    return None
+
+
 def _find_start_frame_ref(graph: dict[str, Any], meta: dict[str, Any]) -> str | None:
     for key in ("start_frame", "start_frame_filename", "start_frame_path", "input_image"):
         candidate = meta.get(key)
         if isinstance(candidate, str) and candidate.strip():
             return candidate.strip()
 
-    for node in graph.values():
-        if not isinstance(node, dict):
+    for key, node in graph.items():
+        if str(key).startswith("_") or not isinstance(node, dict):
+            continue
+        cls_type = node.get("class_type")
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        if cls_type == "WanFirstLastFrameToVideo":
+            resolved = _resolve_linked_image_input(graph, inputs.get("start_image"))
+            if resolved is not None:
+                return resolved
+        elif cls_type == "WanSoundImageToVideo":
+            resolved = _resolve_linked_image_input(graph, inputs.get("ref_image"))
+            if resolved is not None:
+                return resolved
+
+    for key, node in graph.items():
+        if str(key).startswith("_") or str(key) == "26" or not isinstance(node, dict):
             continue
         if node.get("class_type") != "LoadImage":
             continue
@@ -490,7 +606,13 @@ def _extract_render_meta(graph: dict[str, Any]) -> _RenderMeta:
         if isinstance(raw_backend, str) and raw_backend.strip()
         else ENGINE_BACKEND_WAN
     )
-    enable_audio = bool(meta.get("enable_audio", False))
+    job_kind = _detect_job_kind(graph, meta, engine_backend)
+    if job_kind == JOB_KIND_S2V:
+        duration_sec = _resolve_s2v_duration_sec(raw_frame_count, fps)
+    end_frame_ref = _find_end_frame_ref(graph, meta)
+    dialogue_audio_ref = _find_dialogue_audio_ref(graph, meta)
+    has_native_audio = bool(meta.get("has_native_audio", False) or job_kind == JOB_KIND_S2V)
+    enable_audio = bool(meta.get("enable_audio", False) or has_native_audio)
     raw_audio_mode = meta.get("audio_mode")
     audio_mode = (
         str(raw_audio_mode).strip().lower()
@@ -524,6 +646,10 @@ def _extract_render_meta(graph: dict[str, Any]) -> _RenderMeta:
         trajectory_points=trajectory_points,
         source_video_filename=source_video_filename,
         prompt=prompt,
+        job_kind=job_kind,
+        end_frame_ref=end_frame_ref,
+        dialogue_audio_ref=dialogue_audio_ref,
+        has_native_audio=has_native_audio,
     )
 
 
@@ -762,6 +888,10 @@ def _extract_mmaudio_meta(graph: dict[str, Any], meta: dict[str, Any]) -> _MMAud
 
 
 def _resolve_sampling_stage(meta: _RenderMeta) -> str:
+    if meta.job_kind == JOB_KIND_S2V or meta.engine_backend == ENGINE_BACKEND_S2V:
+        return "Sampling Wan 2.2 S2V Lip-Sync"
+    if meta.job_kind == JOB_KIND_FLF2V:
+        return "Sampling Wan 2.2 FLF2V"
     if meta.engine_backend == ENGINE_BACKEND_LTX:
         if _should_mux_ltx_native_audio(meta):
             return "Sampling LTX-2.3 Distilled + Audio"
@@ -1755,6 +1885,43 @@ def _sample_camera_frame(
     return frame
 
 
+def _prepare_exact_frame(
+    *,
+    image_path: Path | None,
+    width: int,
+    height: int,
+    prompt: str,
+    seed: int,
+    model_id: str,
+) -> Image.Image:
+    if image_path is not None:
+        try:
+            with Image.open(image_path) as opened:
+                transposed = ImageOps.exif_transpose(opened)
+                source_img = transposed if transposed is not None else opened
+                rgb_img = source_img.convert("RGB")
+                return ImageOps.fit(
+                    rgb_img,
+                    (width, height),
+                    method=Image.Resampling.BILINEAR,
+                )
+        except (OSError, UnidentifiedImageError):
+            logger.warning(
+                "Falling back to atmospheric scene still after unreadable reference frame",
+                extra={"path": str(image_path)},
+            )
+
+    return _build_start_frame_still_image(
+        width=width,
+        height=height,
+        prompt=prompt,
+        seed=seed,
+        model_id=model_id,
+        character_ref_paths=[],
+        progress=1.0,
+    )
+
+
 def _prepare_overscan_source_canvas(
     *,
     start_frame_path: Path | None,
@@ -1923,7 +2090,7 @@ def _draw_filmic_telemetry_overlay(
     draw.line((0, bar_top, w, bar_top), fill=(255, 255, 255, 24), width=1)
     draw.text((8, bar_top + 4), label, fill=(228, 232, 240, 235), font=font)
 
-    if engine_backend == ENGINE_BACKEND_LTX and enable_audio:
+    if engine_backend in {ENGINE_BACKEND_LTX, ENGINE_BACKEND_S2V} and enable_audio:
         meter_right = w - 8 if not right_tags else max(180, w - len(right_tags) * 6 - 18)
         for idx in range(7):
             phase = (digest[idx % len(digest)] / 255.0) * math.tau + step * 0.7 + idx * 0.55
@@ -1957,6 +2124,8 @@ def _render_preview_jpeg_b64(
     source_video_filename: str | None = None,
     base_canvas: Image.Image | None = None,
     prompt: str = "",
+    job_kind: str = "",
+    end_canvas: Image.Image | None = None,
 ) -> str:
     digest = hashlib.sha256(f"{engine_backend}:{preset_id}:{seed}".encode()).digest()
     progress = _clamp(step / max(1, total_steps), 0.0, 1.0)
@@ -1973,14 +2142,27 @@ def _render_preview_jpeg_b64(
             model_id=engine_backend,
         )
 
-    img = _sample_camera_frame(
-        canvas,
-        out_width=PREVIEW_WIDTH,
-        out_height=PREVIEW_HEIGHT,
-        preset_id=preset_id,
-        u=motion_u,
-        seed=seed,
-    )
+    if job_kind == JOB_KIND_FLF2V and end_canvas is not None:
+        start_fit = ImageOps.fit(
+            canvas,
+            (PREVIEW_WIDTH, PREVIEW_HEIGHT),
+            method=Image.Resampling.BILINEAR,
+        )
+        end_fit = ImageOps.fit(
+            end_canvas,
+            (PREVIEW_WIDTH, PREVIEW_HEIGHT),
+            method=Image.Resampling.BILINEAR,
+        )
+        img = Image.blend(start_fit, end_fit, _ease_cubic_in_out(motion_u))
+    else:
+        img = _sample_camera_frame(
+            canvas,
+            out_width=PREVIEW_WIDTH,
+            out_height=PREVIEW_HEIGHT,
+            preset_id=preset_id,
+            u=motion_u,
+            seed=seed,
+        )
 
     # Progressively denoise and sharpen from latent haze toward the crisp final frame.
     noise_amt = (1.0 - progress) ** 1.35
@@ -1991,7 +2173,11 @@ def _render_preview_jpeg_b64(
         img = ImageEnhance.Contrast(img).enhance(0.78 + 0.22 * progress)
 
     short_preset = preset_id[:24]
-    if engine_backend == ENGINE_BACKEND_LTX:
+    if job_kind == JOB_KIND_S2V or engine_backend == ENGINE_BACKEND_S2V:
+        label = f"Wan 2.2 S2V | Lip-Sync | {step}/{total_steps}"
+    elif job_kind == JOB_KIND_FLF2V:
+        label = f"FLF2V | {short_preset[:16]} | {step}/{total_steps}"
+    elif engine_backend == ENGINE_BACKEND_LTX:
         audio_tag = "+AUD" if enable_audio else ""
         label = f"LTX-2.3{audio_tag} | {short_preset[:14]} | {step}/{total_steps}"
     elif engine_backend == ENGINE_BACKEND_UNI3C:
@@ -2009,7 +2195,7 @@ def _render_preview_jpeg_b64(
         tags.append("2X")
     if interpolate_fps > 0:
         tags.append(f"{interpolate_fps}FPS")
-    if enable_audio and engine_backend != ENGINE_BACKEND_LTX:
+    if enable_audio and engine_backend not in {ENGINE_BACKEND_LTX, ENGINE_BACKEND_S2V}:
         tags.append("AUD")
 
     img = _draw_filmic_telemetry_overlay(
@@ -2147,6 +2333,17 @@ def _build_ambient_chord_expr(seed: int) -> str:
         f"+0.12*sin(2*PI*{round(tenth + 0.7, 2)}*t)*0.5*(1+cos(2*PI*0.35*t))"
     )
     return f"{left}|{right}"
+
+
+def _build_speech_cadence_audio_expr(seed: int) -> str:
+    base_f0 = 135.0 + float(abs(seed) % 55)
+    f2 = round(base_f0 * 2.0, 2)
+    f3 = round(base_f0 * 3.15, 2)
+    cadence = "(0.35+0.65*sin(2*PI*2.4*t)*sin(2*PI*2.4*t))*(0.65+0.35*sin(2*PI*0.7*t))"
+    voice = (
+        f"({cadence})*(0.48*sin(2*PI*{base_f0:.2f}*t)+0.32*sin(2*PI*{f2}*t)+0.18*sin(2*PI*{f3}*t))"
+    )
+    return f"{voice}|{voice}"
 
 
 def _append_audio_bed_args(args: list[str], *, include_audio: bool, seed: int) -> None:
@@ -2519,6 +2716,202 @@ class MockEngineAdapter:
 
         return returncode, stderr_bytes.decode("utf-8", errors="replace").strip()
 
+    async def _encode_flf2v_blend_mp4(
+        self,
+        *,
+        prompt_id: str,
+        ffmpeg_bin: str,
+        start_img: Image.Image,
+        end_img: Image.Image,
+        meta: _RenderMeta,
+        tmp_path: Path,
+        cancel_event: asyncio.Event,
+    ) -> tuple[int, str]:
+        num_frames = max(2, round(meta.duration_sec * meta.fps))
+        args: list[str] = [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            f"{meta.width}x{meta.height}",
+            "-r",
+            str(meta.fps),
+            "-i",
+            "pipe:0",
+        ]
+        _append_output_encoding_args(
+            args,
+            vf=None,
+            include_audio=False,
+            drop_input_audio=True,
+            tmp_path=tmp_path,
+        )
+
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        self._active_processes[prompt_id] = proc
+        stderr_task = asyncio.create_task(proc.stderr.read()) if proc.stderr is not None else None
+        try:
+            assert proc.stdin is not None
+            for frame_idx in range(num_frames):
+                if cancel_event.is_set():
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    break
+                u = frame_idx / max(1, num_frames - 1)
+                frame_bytes = await asyncio.to_thread(
+                    _render_flf2v_frame_bytes,
+                    start_img,
+                    end_img,
+                    u,
+                )
+                try:
+                    proc.stdin.write(frame_bytes)
+                    await proc.stdin.drain()
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+                proc.stdin.close()
+                await proc.stdin.wait_closed()
+            returncode = await proc.wait()
+            stderr_bytes = await stderr_task if stderr_task is not None else b""
+        finally:
+            self._active_processes.pop(prompt_id, None)
+            if stderr_task is not None and not stderr_task.done():
+                stderr_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await stderr_task
+
+        return returncode, stderr_bytes.decode("utf-8", errors="replace").strip()
+
+    async def _encode_s2v_talking_mp4(
+        self,
+        *,
+        prompt_id: str,
+        ffmpeg_bin: str,
+        portrait_canvas: Image.Image,
+        dialogue_audio_path: Path | None,
+        meta: _RenderMeta,
+        tmp_path: Path,
+        cancel_event: asyncio.Event,
+    ) -> tuple[int, str]:
+        num_frames = max(2, round(meta.duration_sec * meta.fps))
+        exact_dur = num_frames / float(meta.fps)
+        args: list[str] = [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            f"{meta.width}x{meta.height}",
+            "-r",
+            str(meta.fps),
+            "-i",
+            "pipe:0",
+        ]
+        if dialogue_audio_path is not None:
+            args.extend(["-i", str(dialogue_audio_path)])
+            audio_filter = (
+                f"apad=whole_dur={exact_dur:.6f},"
+                f"atrim=0:{exact_dur:.6f},"
+                "asetpts=PTS-STARTPTS,"
+                "aformat=channel_layouts=stereo"
+            )
+        else:
+            speech_expr = _build_speech_cadence_audio_expr(meta.seed)
+            args.extend(["-f", "lavfi", "-i", f"aevalsrc={speech_expr}:s=48000:d={exact_dur:.6f}"])
+            audio_filter = "volume=0.45,aformat=channel_layouts=stereo"
+
+        args.extend(
+            [
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-filter:a",
+                audio_filter,
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "21",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+                str(tmp_path),
+            ]
+        )
+
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        self._active_processes[prompt_id] = proc
+        stderr_task = asyncio.create_task(proc.stderr.read()) if proc.stderr is not None else None
+        try:
+            assert proc.stdin is not None
+            for frame_idx in range(num_frames):
+                if cancel_event.is_set():
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    break
+                u = frame_idx / max(1, num_frames - 1)
+                frame_bytes = await asyncio.to_thread(
+                    _render_s2v_frame_bytes,
+                    portrait_canvas,
+                    meta.width,
+                    meta.height,
+                    u,
+                    meta.seed,
+                )
+                try:
+                    proc.stdin.write(frame_bytes)
+                    await proc.stdin.drain()
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+                proc.stdin.close()
+                await proc.stdin.wait_closed()
+            returncode = await proc.wait()
+            stderr_bytes = await stderr_task if stderr_task is not None else b""
+        finally:
+            self._active_processes.pop(prompt_id, None)
+            if stderr_task is not None and not stderr_task.done():
+                stderr_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await stderr_task
+
+        return returncode, stderr_bytes.decode("utf-8", errors="replace").strip()
+
     async def _synthesize_mp4(
         self,
         prompt_id: str,
@@ -2538,6 +2931,99 @@ class MockEngineAdapter:
         tmp_path = self._outputs_dir / f".mock_{prompt_id}.{uuid.uuid4().hex}.tmp.mp4"
         source_video_path = await self._resolve_media_file(meta.source_video_filename)
         start_frame_path = await self._resolve_start_frame(meta.start_frame_ref)
+
+        if meta.job_kind == JOB_KIND_FLF2V:
+            end_frame_path = await self._resolve_media_file(meta.end_frame_ref)
+            start_img = await asyncio.to_thread(
+                _prepare_exact_frame,
+                image_path=start_frame_path,
+                width=meta.width,
+                height=meta.height,
+                prompt=meta.prompt,
+                seed=meta.seed,
+                model_id=meta.engine_backend,
+            )
+            end_img = await asyncio.to_thread(
+                _prepare_exact_frame,
+                image_path=end_frame_path,
+                width=meta.width,
+                height=meta.height,
+                prompt=f"{meta.prompt} closing shot",
+                seed=meta.seed ^ 0x5F3759DF,
+                model_id=f"{meta.engine_backend}_end",
+            )
+            returncode, stderr_text = await self._encode_flf2v_blend_mp4(
+                prompt_id=prompt_id,
+                ffmpeg_bin=ffmpeg_bin,
+                start_img=start_img,
+                end_img=end_img,
+                meta=meta,
+                tmp_path=tmp_path,
+                cancel_event=cancel_event,
+            )
+            if cancel_event.is_set():
+                await asyncio.to_thread(_unlink_if_exists, tmp_path)
+                return None
+            if returncode != 0:
+                await asyncio.to_thread(_unlink_if_exists, tmp_path)
+                raise RuntimeError(
+                    f"FFmpeg FLF2V synthesis failed (exit {returncode}): {stderr_text}"
+                )
+            await asyncio.to_thread(_replace_file, tmp_path, output_path)
+            return output_path
+
+        if meta.job_kind == JOB_KIND_S2V or meta.engine_backend == ENGINE_BACKEND_S2V:
+            dialogue_audio_path = await self._resolve_media_file(meta.dialogue_audio_ref)
+            portrait_canvas = await asyncio.to_thread(
+                _prepare_overscan_source_canvas,
+                start_frame_path=start_frame_path,
+                width=meta.width,
+                height=meta.height,
+                prompt=meta.prompt or "portrait speaker studio lighting",
+                seed=meta.seed,
+                model_id=ENGINE_BACKEND_S2V,
+            )
+            returncode, stderr_text = await self._encode_s2v_talking_mp4(
+                prompt_id=prompt_id,
+                ffmpeg_bin=ffmpeg_bin,
+                portrait_canvas=portrait_canvas,
+                dialogue_audio_path=dialogue_audio_path,
+                meta=meta,
+                tmp_path=tmp_path,
+                cancel_event=cancel_event,
+            )
+            if cancel_event.is_set():
+                await asyncio.to_thread(_unlink_if_exists, tmp_path)
+                return None
+            if returncode != 0 and dialogue_audio_path is not None:
+                logger.warning(
+                    "Falling back to synthetic speech-cadence audio after S2V dialogue mux failed",
+                    extra={
+                        "prompt_id": prompt_id,
+                        "path": str(dialogue_audio_path),
+                        "stderr": stderr_text,
+                    },
+                )
+                await asyncio.to_thread(_unlink_if_exists, tmp_path)
+                returncode, stderr_text = await self._encode_s2v_talking_mp4(
+                    prompt_id=prompt_id,
+                    ffmpeg_bin=ffmpeg_bin,
+                    portrait_canvas=portrait_canvas,
+                    dialogue_audio_path=None,
+                    meta=meta,
+                    tmp_path=tmp_path,
+                    cancel_event=cancel_event,
+                )
+                if cancel_event.is_set():
+                    await asyncio.to_thread(_unlink_if_exists, tmp_path)
+                    return None
+            if returncode != 0:
+                await asyncio.to_thread(_unlink_if_exists, tmp_path)
+                raise RuntimeError(
+                    f"FFmpeg S2V synthesis failed (exit {returncode}): {stderr_text}"
+                )
+            await asyncio.to_thread(_replace_file, tmp_path, output_path)
+            return output_path
 
         include_audio = _should_mux_ltx_native_audio(meta)
         encoded = False
@@ -3335,6 +3821,18 @@ class MockEngineAdapter:
                 seed=meta.seed,
                 model_id=meta.engine_backend,
             )
+            preview_end_canvas: Image.Image | None = None
+            if meta.job_kind == JOB_KIND_FLF2V:
+                end_frame_path = await self._resolve_media_file(meta.end_frame_ref)
+                preview_end_canvas = await asyncio.to_thread(
+                    _prepare_exact_frame,
+                    image_path=end_frame_path,
+                    width=PREVIEW_WIDTH,
+                    height=PREVIEW_HEIGHT,
+                    prompt=f"{meta.prompt} closing shot",
+                    seed=meta.seed ^ 0x5F3759DF,
+                    model_id=f"{meta.engine_backend}_end",
+                )
 
             for step in range(1, total_steps + 1):
                 if cancel_event.is_set():
@@ -3392,6 +3890,8 @@ class MockEngineAdapter:
                     source_video_filename=meta.source_video_filename,
                     base_canvas=preview_canvas,
                     prompt=meta.prompt,
+                    job_kind=meta.job_kind,
+                    end_canvas=preview_end_canvas,
                 )
                 yield EngineEvent(
                     kind="preview",
@@ -3511,4 +4011,46 @@ def _render_motion_frame_bytes(
         u=u,
         seed=seed,
     )
+    return frame.tobytes()
+
+
+def _render_flf2v_frame_bytes(
+    start_img: Image.Image,
+    end_img: Image.Image,
+    u: float,
+) -> bytes:
+    alpha = _ease_cubic_in_out(u)
+    if alpha <= 0.0:
+        return start_img.tobytes()
+    if alpha >= 1.0:
+        return end_img.tobytes()
+    return Image.blend(start_img, end_img, alpha).tobytes()
+
+
+def _render_s2v_frame_bytes(
+    portrait_canvas: Image.Image,
+    out_width: int,
+    out_height: int,
+    u: float,
+    seed: int,
+) -> bytes:
+    frame = _sample_camera_frame(
+        portrait_canvas,
+        out_width=out_width,
+        out_height=out_height,
+        preset_id="handheld_doc",
+        u=u * 0.35,
+        seed=seed,
+    )
+    cadence = 0.5 + 0.5 * math.sin(math.tau * u * 4.5 + (seed % 7))
+    mouth_box = (
+        round(out_width * 0.38),
+        round(out_height * 0.58),
+        round(out_width * 0.62),
+        round(out_height * 0.72),
+    )
+    if mouth_box[2] > mouth_box[0] + 4 and mouth_box[3] > mouth_box[1] + 4:
+        region = frame.crop(mouth_box)
+        modulated = ImageEnhance.Brightness(region).enhance(0.92 + 0.14 * cadence)
+        frame.paste(modulated, (mouth_box[0], mouth_box[1]))
     return frame.tobytes()

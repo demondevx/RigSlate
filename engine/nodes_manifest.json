@@ -466,6 +466,113 @@
         "VHS_VideoCombine"
       ],
       "optional_nodes": []
+    },
+    "wan22_flf2v_fp8.json": {
+      "engine_backend": "wan22_flf2v",
+      "description": "Wan 2.2 14B FP8 dual-expert MoE start+end frame interpolation pipeline (1280x720) using ComfyUI core WanFirstLastFrameToVideo, ModelSamplingSD3 shift, camera LoRA, and LightX2V step distillation.",
+      "required_custom_nodes": [
+        "ComfyUI-VideoHelperSuite"
+      ],
+      "required_nodes": [
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "LoraLoaderModelOnly",
+        "ModelSamplingSD3",
+        "LoadImage",
+        "CLIPTextEncode",
+        "WanFirstLastFrameToVideo",
+        "KSamplerAdvanced",
+        "VAEDecode",
+        "VHS_VideoCombine"
+      ],
+      "optional_nodes": [
+        "VAEDecodeTiled",
+        "UpscaleModelLoader",
+        "ImageUpscaleWithModel"
+      ]
+    },
+    "wan22_flf2v_gguf.json": {
+      "engine_backend": "wan22_flf2v",
+      "description": "Wan 2.2 14B GGUF Q5_K_M dual-expert MoE start+end frame interpolation pipeline (832x480) using ComfyUI core WanFirstLastFrameToVideo, ModelSamplingSD3 shift, camera LoRA, and tiled VAE decode for 8 to 12 GB GPUs.",
+      "required_custom_nodes": [
+        "ComfyUI-GGUF",
+        "ComfyUI-VideoHelperSuite"
+      ],
+      "required_nodes": [
+        "UnetLoaderGGUF",
+        "CLIPLoader",
+        "VAELoader",
+        "LoraLoaderModelOnly",
+        "ModelSamplingSD3",
+        "LoadImage",
+        "CLIPTextEncode",
+        "WanFirstLastFrameToVideo",
+        "KSamplerAdvanced",
+        "VAEDecodeTiled",
+        "VHS_VideoCombine"
+      ],
+      "optional_nodes": [
+        "CLIPLoaderGGUF",
+        "WanVideoTeaCacheKJ",
+        "UpscaleModelLoader",
+        "ImageUpscaleWithModel"
+      ]
+    },
+    "wan22_s2v_fp8.json": {
+      "engine_backend": "wan22_s2v",
+      "description": "Wan 2.2 S2V 14B FP8 audio-driven talking-character lip-sync pipeline (768x768) using ComfyUI core Wav2Vec2 AudioEncoderLoader, AudioEncoderEncode, and WanSoundImageToVideo with synchronized dialogue audio.",
+      "required_custom_nodes": [
+        "ComfyUI-VideoHelperSuite"
+      ],
+      "required_nodes": [
+        "UNETLoader",
+        "ModelSamplingSD3",
+        "CLIPLoader",
+        "VAELoader",
+        "AudioEncoderLoader",
+        "LoadAudio",
+        "AudioEncoderEncode",
+        "LoadImage",
+        "CLIPTextEncode",
+        "WanSoundImageToVideo",
+        "KSampler",
+        "VAEDecode",
+        "VHS_VideoCombine"
+      ],
+      "optional_nodes": [
+        "VAEDecodeTiled",
+        "UpscaleModelLoader",
+        "ImageUpscaleWithModel"
+      ]
+    },
+    "wan22_s2v_gguf.json": {
+      "engine_backend": "wan22_s2v",
+      "description": "Wan 2.2 S2V 14B GGUF Q4_K_M audio-driven talking-character lip-sync pipeline (512x512) using ComfyUI core Wav2Vec2 AudioEncoderLoader, AudioEncoderEncode, WanSoundImageToVideo, and tiled VAE decode for 8 to 12 GB GPUs.",
+      "required_custom_nodes": [
+        "ComfyUI-GGUF",
+        "ComfyUI-VideoHelperSuite"
+      ],
+      "required_nodes": [
+        "UnetLoaderGGUF",
+        "ModelSamplingSD3",
+        "CLIPLoader",
+        "VAELoader",
+        "AudioEncoderLoader",
+        "LoadAudio",
+        "AudioEncoderEncode",
+        "LoadImage",
+        "CLIPTextEncode",
+        "WanSoundImageToVideo",
+        "KSampler",
+        "VAEDecodeTiled",
+        "VHS_VideoCombine"
+      ],
+      "optional_nodes": [
+        "CLIPLoaderGGUF",
+        "UpscaleModelLoader",
+        "ImageUpscaleWithModel"
+      ]
     }
   }
 }

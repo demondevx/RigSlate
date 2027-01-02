@@ -7,30 +7,43 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
+import os
 import re
 import secrets
 import shutil
 import time
 import uuid
+import wave
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
 from pydantic import BaseModel
 
+from rigslate_server.audio.kokoro_tts import (
+    KOKORO_VOICES,
+    VoiceoverResult,
+    synthesize_voiceover,
+)
 from rigslate_server.compiler.workflow_compiler import (
+    ACESTEP15_FILENAME,
+    ACESTEP15_MODEL_ID,
     LTX_CAMERA_LORA_FILENAME,
+    S2V_BACKEND,
     StartFrameModelPreference,
     WorkflowCompiler,
     build_grounded_ambient_audio_prompt,
     compile_rife_interpolation_workflow,
     compile_seedvr2_upscale_workflow,
     compute_oom_fallback,
+    resolve_s2v_dimensions,
     resolve_seedvr2_dimensions,
 )
-from rigslate_server.config import AppConfig, HardwareTierId
+from rigslate_server.config import AppConfig, HardwareTierId, resolve_repo_root
 from rigslate_server.db.repositories import Repository
 from rigslate_server.engines.base import InferenceAdapter, OutputRef
 from rigslate_server.engines.comfyui_adapter import ComfyUIAdapter
@@ -40,6 +53,7 @@ from rigslate_server.errors import (
     CudaOutOfMemoryError,
     DiskLowError,
     InvalidPresetError,
+    ModelMissingError,
     RequestValidationError,
     ResourceNotFoundError,
     RigSlateError,
@@ -57,6 +71,7 @@ from rigslate_server.media.ffmpeg import (
     export_rough_cut_reel,
     extract_last_frame_png,
     extract_poster_jpeg,
+    find_ffmpeg,
     match_frame_color_lab_async,
     mux_video_and_audio_atomic,
     prepare_video_for_mmaudio_sync,
@@ -67,6 +82,7 @@ from rigslate_server.media.ffmpeg import (
     snap_to_stride,
     write_sidecar_json,
 )
+from rigslate_server.media.subtitles import SubtitleSegment, format_srt, write_srt_file
 from rigslate_server.schemas import ShotParams, VisualStyle
 from rigslate_server.security import assert_within_root
 from rigslate_server.ws_hub import EventHub
@@ -97,6 +113,32 @@ _VALID_INTERPOLATE_FPS = frozenset({0, 24, 48, 60})
 _VALID_OUTPUT_RESOLUTIONS = frozenset({"480p", "720p", "1080p", "2k"})
 _VALID_UPSCALE_ENGINES = frozenset({"seedvr2_3b", "seedvr2_7b", "realesrgan"})
 _SEEDVR2_LOW_VRAM_TIERS = frozenset({"tier_low_8g", "tier_mid_12g"})
+_VALID_SUBTITLE_MODES = frozenset({"off", "srt", "burn"})
+_DEFAULT_FILM_VOICE_ID = "bm_george"
+_MUSIC_SAMPLE_RATE = 48000
+_MUSIC_CHANNELS = 2
+_MUSIC_SAMPLE_WIDTH_BYTES = 2
+_MOCK_MUSIC_TARGET_RMS = 10.0 ** (-20.0 / 20.0)
+_ACESTEP_STEPS = 8
+_KEY_ROOT_SEMITONES: dict[str, int] = {
+    "c": 0,
+    "c#": 1,
+    "db": 1,
+    "d": 2,
+    "d#": 3,
+    "eb": 3,
+    "e": 4,
+    "f": 5,
+    "f#": 6,
+    "gb": 6,
+    "g": 7,
+    "g#": 8,
+    "ab": 8,
+    "a": 9,
+    "a#": 10,
+    "bb": 10,
+    "b": 11,
+}
 OVERRIDABLE_PARAM_KEYS = frozenset(
     {
         "motion_intensity",
@@ -121,6 +163,7 @@ OVERRIDABLE_PARAM_KEYS = frozenset(
         "crop_box",
         "camera_trajectory",
         "source_video_asset_id",
+        "dialogue_audio_asset_id",
         "character_ref_asset_ids",
         "visual_style",
         "subtle_film_grain",
@@ -482,6 +525,8 @@ def _subdict(mapping: dict[str, Any], key: str) -> dict[str, Any]:
 
 
 def _resolve_audio_mode(params: dict[str, Any], engine_backend: str) -> str:
+    if engine_backend == S2V_BACKEND:
+        return "off"
     raw_mode = params.get("audio_mode")
     if isinstance(raw_mode, str):
         cleaned = raw_mode.strip().lower()
@@ -500,6 +545,8 @@ def compile_basic_graph(
     seed: int,
     start_frame_name: str | None,
     source_video_filename: str | None = None,
+    end_frame_name: str | None = None,
+    dialogue_audio_name: str | None = None,
 ) -> tuple[dict[str, Any], str, dict[str, Any]]:
     """Compile shot controls, camera preset, and hardware tier into an engine graph."""
     params = _extract_shot_params(shot)
@@ -756,8 +803,17 @@ def compile_basic_graph(
         "teacache_enabled": profile.teacache,
         "use_distill_lora": use_distill_lora,
         "start_frame": start_frame_name,
+        "end_frame": end_frame_name,
+        "dialogue_audio": dialogue_audio_name,
         "simulate_oom": simulate_oom,
     }
+    if engine_backend == S2V_BACKEND:
+        graph["_meta"]["job_kind"] = "wan22_s2v"
+        graph["_meta"]["has_native_audio"] = True
+        graph["_meta"]["enable_audio"] = True
+    elif engine_backend == "wan22_i2v" and end_frame_name is not None:
+        graph["_meta"]["job_kind"] = "wan22_flf2v"
+        graph["_meta"]["flf2v_enabled"] = True
 
     canonical_payload = json.dumps(
         graph,
@@ -811,8 +867,179 @@ def compile_basic_graph(
             resolved_params["source_video_asset_id"] = source_video_asset_id
         if source_video_filename is not None:
             resolved_params["source_video_filename"] = source_video_filename
+    if engine_backend == S2V_BACKEND:
+        resolved_params["s2v_enabled"] = True
+        resolved_params["enable_audio"] = True
+        if dialogue_audio_name is not None:
+            resolved_params["dialogue_audio_name"] = dialogue_audio_name
+    elif engine_backend == "wan22_i2v" and end_frame_name is not None:
+        resolved_params["flf2v_enabled"] = True
+        resolved_params["end_frame_name"] = end_frame_name
 
     return graph, workflow_hash, resolved_params
+
+
+def _resolve_models_dir_sync(config: AppConfig) -> Path:
+    if config.config_file_path.is_file():
+        try:
+            raw_settings = json.loads(config.config_file_path.read_text(encoding="utf-8"))
+            if isinstance(raw_settings, dict):
+                persisted_models = raw_settings.get("models_dir")
+                if isinstance(persisted_models, str) and persisted_models.strip():
+                    return Path(persisted_models.strip()).resolve()
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    return config.resolved_models_dir.resolve()
+
+
+def _prepare_audio_dir_sync(project_root: Path) -> Path:
+    audio_dir = assert_within_root(project_root / "inputs" / "audio", project_root)
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    return audio_dir
+
+
+def _is_acestep_installed_sync(models_dir: Path, home_dir: Path) -> bool:
+    candidates = [
+        models_dir / "checkpoints" / ACESTEP15_FILENAME,
+        home_dir / "engine" / "ComfyUI" / "models" / "checkpoints" / ACESTEP15_FILENAME,
+    ]
+    return any(path.is_file() for path in candidates)
+
+
+def _parse_keyscale_frequencies(keyscale: str) -> list[float]:
+    tokens = keyscale.strip().lower().split()
+    note_token = tokens[0] if tokens else "d"
+    semitone = _KEY_ROOT_SEMITONES.get(note_token, 2)
+    is_major = any(tok in {"major", "maj"} for tok in tokens[1:])
+    root_hz = 65.40639132514966 * (2.0 ** (semitone / 12.0))
+    intervals = (0, 4, 7, 12, 14) if is_major else (0, 3, 7, 12, 14)
+    return [root_hz * (2.0 ** (semi / 12.0)) for semi in intervals]
+
+
+def _synthesize_mock_music_pad_wav_sync(
+    dest_wav: Path,
+    *,
+    prompt: str,
+    duration_sec: float,
+    bpm: int,
+    keyscale: str,
+    seed: int,
+) -> Path:
+    """Deterministically synthesize a 48 kHz stereo cinema-pad WAV near -20 dBFS."""
+    dest_wav.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest_wav.with_name(f".{dest_wav.name}.{uuid.uuid4().hex[:8]}.tmp")
+
+    num_frames = max(1, round(duration_sec * _MUSIC_SAMPLE_RATE))
+    t = np.arange(num_frames, dtype=np.float64) / float(_MUSIC_SAMPLE_RATE)
+
+    digest = hashlib.sha256(f"{prompt}|{bpm}|{keyscale}|{seed}".encode()).digest()
+    base_phase = (int.from_bytes(digest[:4], "big") / float(2**32)) * (2.0 * math.pi)
+    lfo_phase = (int.from_bytes(digest[4:8], "big") / float(2**32)) * (2.0 * math.pi)
+
+    freqs = _parse_keyscale_frequencies(keyscale)
+    weights = (0.42, 0.24, 0.30, 0.20, 0.12)
+    detune_hz = (0.18, -0.25, 0.32, -0.40, 0.28)
+
+    left = np.zeros(num_frames, dtype=np.float64)
+    right = np.zeros(num_frames, dtype=np.float64)
+
+    for idx, (freq, weight, detune) in enumerate(zip(freqs, weights, detune_hz, strict=True)):
+        voice_phase = base_phase + idx * 0.73
+        left += weight * np.sin(2.0 * math.pi * (freq + detune) * t + voice_phase)
+        right += weight * np.sin(2.0 * math.pi * (freq - detune) * t + voice_phase + 0.35)
+        left += (weight * 0.18) * np.sin(2.0 * math.pi * (freq * 2.0) * t + voice_phase * 0.5)
+        right += (weight * 0.18) * np.sin(
+            2.0 * math.pi * (freq * 2.0 + 0.15) * t + voice_phase * 0.5
+        )
+
+    pulse_hz = max(0.15, float(bpm) / 120.0)
+    left_env = 0.84 + 0.16 * np.sin(2.0 * math.pi * pulse_hz * t + lfo_phase)
+    right_env = 0.84 + 0.16 * np.sin(2.0 * math.pi * pulse_hz * t + lfo_phase + math.pi * 0.5)
+    left *= left_env
+    right *= right_env
+
+    fade_in_sec = min(0.4, duration_sec * 0.15)
+    fade_out_sec = min(0.8, duration_sec * 0.2)
+    fade_in_frames = min(num_frames // 2, max(1, round(fade_in_sec * _MUSIC_SAMPLE_RATE)))
+    fade_out_frames = min(num_frames // 2, max(1, round(fade_out_sec * _MUSIC_SAMPLE_RATE)))
+    fade_in = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, fade_in_frames)))
+    fade_out = 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, fade_out_frames)))
+    left[:fade_in_frames] *= fade_in
+    right[:fade_in_frames] *= fade_in
+    left[-fade_out_frames:] *= fade_out
+    right[-fade_out_frames:] *= fade_out
+
+    stereo = np.stack((left, right), axis=1)
+    rms = float(np.sqrt(np.mean(stereo * stereo)))
+    if rms > 1e-9:
+        stereo *= _MOCK_MUSIC_TARGET_RMS / rms
+    peak = float(np.max(np.abs(stereo)))
+    if peak > 0.85:
+        stereo *= 0.85 / peak
+
+    pcm = np.clip(np.rint(stereo * 32767.0), -32768.0, 32767.0).astype("<i2")
+
+    try:
+        with wave.open(str(tmp_path), "wb") as wav_out:
+            wav_out.setnchannels(_MUSIC_CHANNELS)
+            wav_out.setsampwidth(_MUSIC_SAMPLE_WIDTH_BYTES)
+            wav_out.setframerate(_MUSIC_SAMPLE_RATE)
+            wav_out.writeframes(pcm.tobytes())
+        os.replace(tmp_path, dest_wav)
+    except BaseException:
+        _unlink_if_exists_sync(tmp_path)
+        raise
+
+    return dest_wav
+
+
+async def _convert_audio_to_stereo_wav_atomic(src_path: Path, dest_wav: Path) -> Path:
+    ffmpeg_bin = find_ffmpeg()
+    if ffmpeg_bin is None:
+        if src_path.suffix.lower() == ".wav":
+            await asyncio.to_thread(os.replace, src_path, dest_wav)
+            return dest_wav
+        raise AudioSynthesisError(
+            "FFmpeg binary is required to convert synthesized music audio to 48 kHz stereo WAV."
+        )
+
+    tmp_wav = dest_wav.with_name(f".{dest_wav.stem}.{uuid.uuid4().hex[:8]}.tmp.wav")
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(src_path),
+        "-vn",
+        "-ar",
+        str(_MUSIC_SAMPLE_RATE),
+        "-ac",
+        str(_MUSIC_CHANNELS),
+        "-c:a",
+        "pcm_s16le",
+        str(tmp_wav),
+    ]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr_bytes = await proc.communicate()
+        tmp_exists = await asyncio.to_thread(_is_file_sync, tmp_wav)
+        if proc.returncode != 0 or not tmp_exists:
+            stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+            raise AudioSynthesisError(
+                f"FFmpeg audio conversion to 48 kHz stereo WAV failed (exit {proc.returncode}).",
+                diagnostic_detail=stderr_text or None,
+            )
+        await asyncio.to_thread(os.replace, tmp_wav, dest_wav)
+        return dest_wav
+    except BaseException:
+        await asyncio.to_thread(_unlink_if_exists_sync, tmp_wav)
+        raise
 
 
 def _check_disk_space_sync(target_dir: Path, min_free_bytes: int) -> None:
@@ -1582,7 +1809,7 @@ class RenderQueueWorker:
                 raise RequestValidationError(
                     "LTX native audio mode requires the ltx_i2v engine backend."
                 )
-            enable_audio = audio_mode != "off"
+            enable_audio = True if engine_backend == S2V_BACKEND else (audio_mode != "off")
             audio_prompt = str(merged_params.get("audio_prompt") or "")
             raw_audio_neg = merged_params.get("audio_negative_prompt")
             audio_negative_prompt = (
@@ -1605,12 +1832,19 @@ class RenderQueueWorker:
 
             stage1_params = dict(merged_params)
             stage1_params["audio_mode"] = audio_mode
-            stage1_params["enable_audio"] = audio_mode == "ltx_native"
+            stage1_params["enable_audio"] = (
+                True if engine_backend == S2V_BACKEND else (audio_mode == "ltx_native")
+            )
             effective_shot = {**shot, "params": stage1_params}
 
             source_video_asset_id: str | None = None
             source_video_filename: str | None = None
             start_frame_name: str | None = None
+            end_frame_asset_id: str | None = None
+            end_frame_name: str | None = None
+            dialogue_audio_asset_id: str | None = None
+            dialogue_audio_name: str | None = None
+            dialogue_audio_path: Path | None = None
             aligned_temp_path: Path | None = None
 
             if engine_backend == RECAMMASTER_BACKEND:
@@ -1640,6 +1874,26 @@ class RenderQueueWorker:
                     )
                 source_video_filename = await self.adapter.upload_image(source_video_path)
             else:
+                aspect_ratio = str(merged_params.get("aspect_ratio") or "16:9")
+                dim_tier = "tier_low_8g" if output_resolution == "480p" else typed_tier
+                if engine_backend == S2V_BACKEND:
+                    raw_aspect = merged_params.get("aspect_ratio")
+                    explicit_s2v_aspect = (
+                        str(raw_aspect).strip()
+                        if isinstance(raw_aspect, str) and raw_aspect.strip()
+                        else None
+                    )
+                    target_w, target_h = resolve_s2v_dimensions(
+                        aspect_ratio=explicit_s2v_aspect,
+                        tier=typed_tier,
+                        raw_width=merged_params.get("width"),
+                        raw_height=merged_params.get("height"),
+                    )
+                    stride = 16
+                else:
+                    target_w, target_h = resolve_dimensions(aspect_ratio, dim_tier)
+                    stride = 32 if engine_backend == LTX_BACKEND else 16
+
                 start_frame_asset_id = shot.get("start_frame_asset_id")
                 if start_frame_asset_id is not None:
                     start_asset = await self.repo.get_asset(
@@ -1651,12 +1905,8 @@ class RenderQueueWorker:
                         project_root / str(start_asset["rel_path"]),
                         project_root,
                     )
-                    aspect_ratio = str(merged_params.get("aspect_ratio") or "16:9")
-                    dim_tier = "tier_low_8g" if output_resolution == "480p" else typed_tier
-                    target_w, target_h = resolve_dimensions(aspect_ratio, dim_tier)
                     crop_box_raw = merged_params.get("crop_box")
                     crop_box = crop_box_raw if isinstance(crop_box_raw, dict) else None
-                    stride = 32 if engine_backend == LTX_BACKEND else 16
                     aligned_temp_path = await asyncio.to_thread(
                         assert_within_root,
                         project_root / "inputs" / "frames" / f".{take_id}_aligned.png",
@@ -1675,6 +1925,70 @@ class RenderQueueWorker:
                         start_frame_name = await self.adapter.upload_image(upload_path)
                     finally:
                         await asyncio.to_thread(_unlink_if_exists_sync, aligned_temp_path)
+
+                if engine_backend == S2V_BACKEND:
+                    raw_dialogue_id = merged_params.get("dialogue_audio_asset_id")
+                    if not isinstance(raw_dialogue_id, str) or not raw_dialogue_id.strip():
+                        raise RequestValidationError(
+                            "Wan 2.2 S2V talking lip-sync requires a dialogue audio asset."
+                        )
+                    dialogue_audio_asset_id = raw_dialogue_id.strip()
+                    dialogue_asset = await self.repo.get_asset(
+                        dialogue_audio_asset_id,
+                        project_id=str(project["id"]),
+                    )
+                    if str(dialogue_asset["kind"]) not in {"voiceover", "music"}:
+                        raise RequestValidationError(
+                            f"Asset '{dialogue_audio_asset_id}' has kind "
+                            f"'{dialogue_asset['kind']}', expected 'voiceover' or 'music'."
+                        )
+                    dialogue_audio_path, dialogue_exists = await asyncio.to_thread(
+                        _resolve_contained_existing_file_sync,
+                        project_root,
+                        str(dialogue_asset["rel_path"]),
+                    )
+                    if not dialogue_exists:
+                        raise ResourceNotFoundError(
+                            f"Dialogue audio asset '{dialogue_audio_asset_id}' "
+                            "file was not found on disk."
+                        )
+                    dialogue_audio_name = await self.adapter.upload_image(dialogue_audio_path)
+                else:
+                    raw_end_frame_id = shot.get("end_frame_asset_id")
+                    if isinstance(raw_end_frame_id, str) and raw_end_frame_id.strip():
+                        end_frame_asset_id = raw_end_frame_id.strip()
+                        end_asset = await self.repo.get_asset(
+                            end_frame_asset_id,
+                            project_id=str(project["id"]),
+                        )
+                        end_frame_path, end_exists = await asyncio.to_thread(
+                            _resolve_contained_existing_file_sync,
+                            project_root,
+                            str(end_asset["rel_path"]),
+                        )
+                        if not end_exists:
+                            raise ResourceNotFoundError(
+                                f"End frame asset '{end_frame_asset_id}' file was not found "
+                                "on disk."
+                            )
+                        end_aligned_temp_path = await asyncio.to_thread(
+                            assert_within_root,
+                            project_root / "inputs" / "frames" / f".{take_id}_end_aligned.png",
+                            project_root,
+                        )
+                        end_upload_path = await crop_and_align_image(
+                            end_frame_path,
+                            end_aligned_temp_path,
+                            aspect_ratio=aspect_ratio,
+                            target_width=target_w,
+                            target_height=target_h,
+                            crop_box=None,
+                            stride=stride,
+                        )
+                        try:
+                            end_frame_name = await self.adapter.upload_image(end_upload_path)
+                        finally:
+                            await asyncio.to_thread(_unlink_if_exists_sync, end_aligned_temp_path)
 
             if self._is_cancelled(take_id):
                 await self._finalize_cancelled(take_id, start_monotonic)
@@ -1696,6 +2010,8 @@ class RenderQueueWorker:
                     source_video_filename=source_video_filename,
                     use_ltx_camera_lora=use_ltx_camera_lora,
                     inject_inline_rife=False,
+                    end_frame_name=end_frame_name,
+                    dialogue_audio_name=dialogue_audio_name,
                 )
                 graph = compiled.graph
                 workflow_hash = compiled.workflow_hash
@@ -1709,13 +2025,31 @@ class RenderQueueWorker:
                     seed=seed,
                     start_frame_name=start_frame_name,
                     source_video_filename=source_video_filename,
+                    end_frame_name=end_frame_name,
+                    dialogue_audio_name=dialogue_audio_name,
                 )
 
+            flf2v_enabled = bool(
+                resolved_params.get("flf2v_enabled", False)
+                or (engine_backend == "wan22_i2v" and end_frame_name is not None)
+            )
             resolved_params["engine_backend"] = engine_backend
             resolved_params["output_resolution"] = output_resolution
             resolved_params["upscale_engine"] = upscale_engine
             resolved_params["seedvr2_applied"] = False
             resolved_params["rife_applied"] = False
+            resolved_params["flf2v_enabled"] = flf2v_enabled
+            if end_frame_asset_id is not None:
+                resolved_params["end_frame_asset_id"] = end_frame_asset_id
+            if end_frame_name is not None:
+                resolved_params["end_frame_name"] = end_frame_name
+            if engine_backend == S2V_BACKEND:
+                resolved_params["s2v_enabled"] = True
+                resolved_params["has_native_audio"] = True
+                if dialogue_audio_asset_id is not None:
+                    resolved_params["dialogue_audio_asset_id"] = dialogue_audio_asset_id
+                if dialogue_audio_name is not None:
+                    resolved_params["dialogue_audio_name"] = dialogue_audio_name
             resolved_params["audio_mode"] = audio_mode
             resolved_params["audio_prompt"] = audio_prompt
             resolved_params["audio_negative_prompt"] = audio_negative_prompt
@@ -1737,7 +2071,9 @@ class RenderQueueWorker:
             raw_graph_meta = graph.get("_meta")
             if isinstance(raw_graph_meta, dict):
                 raw_graph_meta["audio_mode"] = audio_mode
-                raw_graph_meta["enable_audio"] = audio_mode == "ltx_native"
+                raw_graph_meta["enable_audio"] = (
+                    True if engine_backend == S2V_BACKEND else (audio_mode == "ltx_native")
+                )
             if (
                 engine_backend in TRAJECTORY_BACKENDS
                 and resolved_params.get("trajectory_frames") is None
@@ -1963,7 +2299,17 @@ class RenderQueueWorker:
                     return
 
                 source_for_postpass = raw_output_path
-                if audio_mode == "mmaudio":
+                if engine_backend == S2V_BACKEND and dialogue_audio_path is not None:
+                    raw_s2v_av = await probe_av_sync(source_for_postpass)
+                    if not raw_s2v_av.get("has_audio"):
+                        await mux_video_and_audio_atomic(
+                            source_for_postpass,
+                            dialogue_audio_path,
+                            muxed_mp4_path,
+                        )
+                        source_for_postpass = muxed_mp4_path
+
+                if audio_mode == "mmaudio" and engine_backend != S2V_BACKEND:
                     # Unload video diffusion weights before loading MMAudio on 8-12 GB GPUs.
                     try:
                         await self.adapter.free_memory(unload_models=True)
@@ -2755,6 +3101,13 @@ class RenderQueueWorker:
                 sidecar_payload["trajectory_frames"] = resolved_params.get("trajectory_frames")
             if engine_backend == RECAMMASTER_BACKEND and source_video_asset_id is not None:
                 sidecar_payload["source_video_asset_id"] = source_video_asset_id
+            sidecar_payload["flf2v_enabled"] = flf2v_enabled
+            if end_frame_asset_id is not None:
+                sidecar_payload["end_frame_asset_id"] = end_frame_asset_id
+            if engine_backend == S2V_BACKEND:
+                sidecar_payload["s2v_enabled"] = True
+                if dialogue_audio_asset_id is not None:
+                    sidecar_payload["dialogue_audio_asset_id"] = dialogue_audio_asset_id
             await write_sidecar_json(sidecar_json_path, sidecar_payload)
 
             async with self._state_lock:
@@ -3633,6 +3986,269 @@ class RenderQueueWorker:
         )
         return take_row
 
+    async def _synthesize_film_voiceover(
+        self,
+        *,
+        project_id: str,
+        project_root: Path,
+        film_short: str,
+        script: str,
+        voice_id: str,
+    ) -> tuple[str, Path, str | None, str | None]:
+        cleaned_script = script.strip()
+        if not cleaned_script:
+            raise RequestValidationError("Film voiceover script must not be blank.")
+
+        cleaned_voice_id = voice_id.strip() or _DEFAULT_FILM_VOICE_ID
+        known_voice_ids = {profile.voice_id for profile in KOKORO_VOICES}
+        if cleaned_voice_id not in known_voice_ids:
+            raise RequestValidationError(
+                f"Unsupported voice_id '{cleaned_voice_id}'. Choose one of: "
+                f"{', '.join(sorted(known_voice_ids))}."
+            )
+
+        await asyncio.to_thread(_prepare_audio_dir_sync, project_root)
+        vo_rel_path = f"inputs/audio/film_{film_short}_vo.wav"
+        vo_wav_path = await asyncio.to_thread(
+            assert_within_root,
+            project_root / vo_rel_path,
+            project_root,
+        )
+        vo_srt_path = await asyncio.to_thread(
+            assert_within_root,
+            vo_wav_path.with_suffix(".srt"),
+            project_root,
+        )
+
+        models_dir = await asyncio.to_thread(_resolve_models_dir_sync, self.config)
+        mock_mode = self.adapter.engine_id == "mock"
+        vo_asset_id = f"asset_{uuid.uuid4().hex[:12]}"
+
+        try:
+            try:
+                result: VoiceoverResult = await asyncio.to_thread(
+                    synthesize_voiceover,
+                    cleaned_script,
+                    voice_id=cleaned_voice_id,
+                    models_dir=models_dir,
+                    output_wav=vo_wav_path,
+                    speed=1.0,
+                    mock_mode=mock_mode,
+                )
+            except ValueError as exc:
+                raise RequestValidationError(str(exc)) from exc
+
+            raw_segments: list[SubtitleSegment] = list(result.segments)
+            srt_text = format_srt(raw_segments)
+            if raw_segments:
+                await asyncio.to_thread(write_srt_file, raw_segments, vo_srt_path)
+            elif srt_text.strip():
+                await asyncio.to_thread(vo_srt_path.write_text, srt_text, "utf-8")
+
+            wav_sha256 = await compute_sha256(vo_wav_path)
+            wav_size_bytes = await asyncio.to_thread(_stat_size_sync, vo_wav_path)
+            wav_probe = await probe_media(vo_wav_path)
+            probed_duration_ms = _optional_positive_int(wav_probe.get("duration_ms"))
+            if probed_duration_ms is not None:
+                duration_ms: int | None = probed_duration_ms
+            else:
+                dur_sec = max(0.0, float(result.duration_sec))
+                duration_ms = max(1, round(dur_sec * 1000.0)) if dur_sec > 0.0 else None
+
+            await self.repo.create_asset(
+                asset_id=vo_asset_id,
+                project_id=project_id,
+                kind="voiceover",
+                rel_path=vo_rel_path,
+                sha256=wav_sha256,
+                duration_ms=duration_ms,
+                file_size_bytes=wav_size_bytes,
+            )
+
+            srt_asset_id: str | None = None
+            if await asyncio.to_thread(_is_file_sync, vo_srt_path):
+                srt_size_bytes = await asyncio.to_thread(_stat_size_sync, vo_srt_path)
+                if srt_size_bytes > 0:
+                    srt_asset_id = f"asset_{uuid.uuid4().hex[:12]}"
+                    srt_sha256 = await compute_sha256(vo_srt_path)
+                    srt_rel_path = vo_srt_path.relative_to(project_root).as_posix()
+                    await self.repo.create_asset(
+                        asset_id=srt_asset_id,
+                        project_id=project_id,
+                        kind="subtitle",
+                        rel_path=srt_rel_path,
+                        sha256=srt_sha256,
+                        file_size_bytes=srt_size_bytes,
+                    )
+        except BaseException:
+            await asyncio.to_thread(_unlink_if_exists_sync, vo_srt_path)
+            await asyncio.to_thread(_unlink_if_exists_sync, vo_wav_path)
+            raise
+
+        return vo_asset_id, vo_wav_path, srt_asset_id, (srt_text if srt_text.strip() else None)
+
+    async def _generate_film_music(
+        self,
+        *,
+        project_id: str,
+        project_root: Path,
+        film_short: str,
+        prompt: str,
+        duration_sec: float,
+        seed: int,
+    ) -> tuple[str, Path]:
+        cleaned_prompt = prompt.strip()
+        if not cleaned_prompt:
+            raise RequestValidationError("Film music prompt must not be blank.")
+
+        audio_dir = await asyncio.to_thread(_prepare_audio_dir_sync, project_root)
+        music_rel_path = f"inputs/audio/film_{film_short}_music.wav"
+        music_wav_path = await asyncio.to_thread(
+            assert_within_root,
+            project_root / music_rel_path,
+            project_root,
+        )
+        music_asset_id = f"asset_{uuid.uuid4().hex[:12]}"
+        raw_output_path: Path | None = None
+
+        try:
+            if self.adapter.engine_id == "mock":
+                await asyncio.to_thread(
+                    _synthesize_mock_music_pad_wav_sync,
+                    music_wav_path,
+                    prompt=cleaned_prompt,
+                    duration_sec=duration_sec,
+                    bpm=84,
+                    keyscale="D minor",
+                    seed=seed,
+                )
+            else:
+                models_dir = await asyncio.to_thread(_resolve_models_dir_sync, self.config)
+                acestep_installed = await asyncio.to_thread(
+                    _is_acestep_installed_sync,
+                    models_dir,
+                    self.config.home_dir,
+                )
+                if not acestep_installed:
+                    raise ModelMissingError(
+                        f"ACE-Step 1.5 Turbo AIO checkpoint ('{ACESTEP15_MODEL_ID}') is not "
+                        "installed. Download it from Models before generating music scores.",
+                        primary_action="Download ACE-Step 1.5 Turbo AIO",
+                        diagnostic_detail=f"Missing checkpoints/{ACESTEP15_FILENAME}",
+                    )
+
+                async with self._gpu_lock:
+                    try:
+                        await self.adapter.free_memory(unload_models=True)
+                        self._eviction_count += 1
+                        self._last_model_signature = None
+                    except (RigSlateError, RuntimeError, OSError):
+                        logger.warning(
+                            "Failed to flush VRAM before film music generation",
+                            extra={"project_id": project_id, "film_short": film_short},
+                        )
+
+                    compiler = self.compiler or WorkflowCompiler(
+                        resolve_repo_root() / "engine" / "workflows"
+                    )
+                    compiled = compiler.compile_acestep_music_graph(
+                        prompt=cleaned_prompt,
+                        duration_sec=duration_sec,
+                        bpm=84,
+                        keyscale="D minor",
+                        seed=seed,
+                        lyrics="[Instrumental]",
+                        steps=_ACESTEP_STEPS,
+                        filename_prefix=f"rigslate_film_music_{film_short}",
+                    )
+
+                    prompt_id = await self.adapter.submit(
+                        compiled.graph,
+                        client_id=f"rigslate-film-music-{music_asset_id}",
+                    )
+                    output_ref: OutputRef | None = None
+                    oom_message: str | None = None
+                    engine_error_code: str | None = None
+                    engine_error_message: str | None = None
+
+                    try:
+                        async for event in self.adapter.stream_events(prompt_id):
+                            if event.kind == "completed":
+                                output_ref = event.output_ref
+                                break
+                            if event.kind == "error":
+                                msg = (
+                                    event.error_message
+                                    or "Music generation failed in inference engine."
+                                )
+                                if event.error_code == "CUDA_OOM" or "out of memory" in msg.lower():
+                                    oom_message = msg
+                                    break
+                                engine_error_code = event.error_code or "AUDIO_SYNTHESIS_FAILED"
+                                engine_error_message = msg
+                                break
+                    except CudaOutOfMemoryError as exc:
+                        oom_message = exc.message
+
+                    if oom_message is not None:
+                        with contextlib.suppress(RigSlateError, RuntimeError, OSError):
+                            await self.adapter.free_memory(unload_models=True)
+                            self._eviction_count += 1
+                            self._last_model_signature = None
+                        raise CudaOutOfMemoryError(oom_message)
+
+                    if engine_error_code is not None:
+                        raise AudioSynthesisError(
+                            engine_error_message or "ACE-Step 1.5 music generation failed.",
+                            error_code=engine_error_code,
+                        )
+
+                    if output_ref is None:
+                        raise AudioSynthesisError(
+                            "Inference engine completed without returning a music audio file."
+                        )
+
+                    raw_ext = Path(output_ref.filename).suffix.lower() or ".flac"
+                    raw_output_path = await asyncio.to_thread(
+                        assert_within_root,
+                        audio_dir / f".{music_asset_id}_raw{raw_ext}",
+                        project_root,
+                    )
+                    await self.adapter.fetch_output(output_ref, raw_output_path)
+                    await _convert_audio_to_stereo_wav_atomic(raw_output_path, music_wav_path)
+                    with contextlib.suppress(RigSlateError, RuntimeError, OSError):
+                        await self.adapter.free_memory(unload_models=True)
+                        self._eviction_count += 1
+                        self._last_model_signature = None
+
+            wav_sha256 = await compute_sha256(music_wav_path)
+            wav_size_bytes = await asyncio.to_thread(_stat_size_sync, music_wav_path)
+            wav_probe = await probe_media(music_wav_path)
+            probed_duration_ms = _optional_positive_int(wav_probe.get("duration_ms"))
+            duration_ms = (
+                probed_duration_ms
+                if probed_duration_ms is not None
+                else max(1, round(float(duration_sec) * 1000.0))
+            )
+
+            await self.repo.create_asset(
+                asset_id=music_asset_id,
+                project_id=project_id,
+                kind="music",
+                rel_path=music_rel_path,
+                sha256=wav_sha256,
+                duration_ms=duration_ms,
+                file_size_bytes=wav_size_bytes,
+            )
+        except BaseException:
+            await asyncio.to_thread(_unlink_if_exists_sync, music_wav_path)
+            raise
+        finally:
+            if raw_output_path is not None:
+                await asyncio.to_thread(_unlink_if_exists_sync, raw_output_path)
+
+        return music_asset_id, music_wav_path
+
     async def _process_film_job(self, film_job: dict[str, Any]) -> None:
         film_id = str(film_job["id"])
         try:
@@ -3666,6 +4282,44 @@ class RenderQueueWorker:
         audio_mode = raw_audio_mode if raw_audio_mode in VALID_AUDIO_MODES else "off"
         raw_crossfade_ms = _as_int(latest_job.get("audio_crossfade_ms"), 150)
         audio_crossfade_ms = raw_crossfade_ms if raw_crossfade_ms in VALID_AUDIO_CROSSFADE_MS else 0
+        raw_vo_script = latest_job.get("voiceover_script")
+        voiceover_script: str | None = (
+            raw_vo_script.strip()
+            if isinstance(raw_vo_script, str) and raw_vo_script.strip()
+            else None
+        )
+        raw_voice_id = latest_job.get("voice_id")
+        voice_id = (
+            raw_voice_id.strip()
+            if isinstance(raw_voice_id, str) and raw_voice_id.strip()
+            else _DEFAULT_FILM_VOICE_ID
+        )
+        raw_music_prompt = latest_job.get("music_prompt")
+        music_prompt: str | None = (
+            raw_music_prompt.strip()
+            if isinstance(raw_music_prompt, str) and raw_music_prompt.strip()
+            else None
+        )
+        raw_lut_preset = latest_job.get("lut_preset")
+        lut_preset = (
+            raw_lut_preset.strip().lower()
+            if isinstance(raw_lut_preset, str) and raw_lut_preset.strip()
+            else "none"
+        )
+        raw_subtitle_mode = latest_job.get("subtitle_mode")
+        subtitle_mode = (
+            raw_subtitle_mode.strip().lower()
+            if isinstance(raw_subtitle_mode, str) and raw_subtitle_mode.strip()
+            else "off"
+        )
+        if subtitle_mode not in _VALID_SUBTITLE_MODES:
+            subtitle_mode = "off"
+        raw_delivery_aspect = latest_job.get("delivery_aspect")
+        delivery_aspect = (
+            raw_delivery_aspect.strip()
+            if isinstance(raw_delivery_aspect, str) and raw_delivery_aspect.strip()
+            else "source"
+        )
 
         total_shots_count = len(plan)
         current_shot_index = _as_int(latest_job.get("current_shot_index"), 0)
@@ -4091,12 +4745,77 @@ class RenderQueueWorker:
                     "total_shots_count": total_shots_count,
                 },
             )
+
+            voiceover_asset_id: str | None = None
+            voiceover_path: Path | None = None
+            subtitle_asset_id: str | None = None
+            vo_srt_text: str | None = None
+            if voiceover_script is not None:
+                if await self._check_film_should_halt(film_id):
+                    return
+                await self.hub.broadcast(
+                    "film.progress",
+                    {
+                        "film_id": film_id,
+                        "project_id": project_id,
+                        "stage": "synthesizing_voiceover",
+                        "current_shot_index": total_shots_count,
+                        "completed_shots_count": completed_shots_count,
+                        "total_shots_count": total_shots_count,
+                    },
+                )
+                (
+                    voiceover_asset_id,
+                    voiceover_path,
+                    subtitle_asset_id,
+                    vo_srt_text,
+                ) = await self._synthesize_film_voiceover(
+                    project_id=project_id,
+                    project_root=project_root,
+                    film_short=film_short,
+                    script=voiceover_script,
+                    voice_id=voice_id,
+                )
+
+            music_asset_id: str | None = None
+            music_path: Path | None = None
+            if music_prompt is not None:
+                if await self._check_film_should_halt(film_id):
+                    return
+                await self.hub.broadcast(
+                    "film.progress",
+                    {
+                        "film_id": film_id,
+                        "project_id": project_id,
+                        "stage": "generating_music",
+                        "current_shot_index": total_shots_count,
+                        "completed_shots_count": completed_shots_count,
+                        "total_shots_count": total_shots_count,
+                    },
+                )
+                planned_music_dur = sum(dur for _, _, dur in completed_clip_paths)
+                if planned_music_dur <= 0.0:
+                    planned_music_dur = float(_as_int(latest_job.get("target_duration_sec"), 20))
+                music_duration_sec = max(5.0, min(180.0, planned_music_dur))
+                music_seed = (base_seed + 7919) % _MAX_SEED_EXCLUSIVE
+                music_asset_id, music_path = await self._generate_film_music(
+                    project_id=project_id,
+                    project_root=project_root,
+                    film_short=film_short,
+                    prompt=music_prompt,
+                    duration_sec=music_duration_sec,
+                    seed=music_seed,
+                )
+
+            if await self._check_film_should_halt(film_id):
+                return
+
             await self.hub.broadcast(
                 "film.progress",
                 {
                     "film_id": film_id,
                     "project_id": project_id,
-                    "stage": "exporting_final_film",
+                    "stage": "exporting_film",
                     "current_shot_index": total_shots_count,
                     "completed_shots_count": completed_shots_count,
                     "total_shots_count": total_shots_count,
@@ -4119,9 +4838,20 @@ class RenderQueueWorker:
                 export_mp4_path.with_suffix(".json"),
                 project_root,
             )
+            export_srt_path = await asyncio.to_thread(
+                assert_within_root,
+                export_mp4_path.with_suffix(".srt"),
+                project_root,
+            )
             clip_specs = [
                 TimelineClipSpec(source_path=clip_path) for _, clip_path, _ in completed_clip_paths
             ]
+
+            should_emit_srt = bool(vo_srt_text and subtitle_mode in {"srt", "burn"})
+            effective_lut_preset = lut_preset if lut_preset != "none" else None
+            effective_delivery_aspect = (
+                delivery_aspect if delivery_aspect and delivery_aspect != "source" else None
+            )
 
             reel_info = await export_rough_cut_reel(
                 clip_specs,
@@ -4133,6 +4863,14 @@ class RenderQueueWorker:
                 preserve_clip_audio=True,
                 audio_crossfade_ms=audio_crossfade_ms,
                 normalize_loudness=True,
+                voiceover_path=voiceover_path,
+                music_path=music_path,
+                lut_preset=effective_lut_preset,
+                subtitle_srt_text=(vo_srt_text if should_emit_srt else None),
+                srt_output_path=(export_srt_path if should_emit_srt else None),
+                burn_subtitles=(subtitle_mode == "burn" and bool(vo_srt_text)),
+                delivery_aspect=effective_delivery_aspect,
+                framing_mode="cover",
             )
 
             if await self._check_film_should_halt(film_id):
@@ -4142,6 +4880,13 @@ class RenderQueueWorker:
             export_sha256 = await compute_sha256(export_mp4_path)
             export_probe = await probe_media(export_mp4_path)
             export_size_bytes = await asyncio.to_thread(_stat_size_sync, export_mp4_path)
+            export_srt_exists = should_emit_srt and await asyncio.to_thread(
+                _is_file_sync,
+                export_srt_path,
+            )
+            srt_rel_path = (
+                export_srt_path.relative_to(project_root).as_posix() if export_srt_exists else None
+            )
 
             out_width = (
                 _optional_positive_int(export_probe.get("width"))
@@ -4185,6 +4930,19 @@ class RenderQueueWorker:
                         "audio_mean_volume_db": reel_info.get("audio_mean_volume_db"),
                         "av_sync_delta_ms": reel_info.get("av_sync_delta_ms"),
                         "loudness_normalized": bool(reel_info.get("loudness_normalized", False)),
+                        "voiceover_asset_id": voiceover_asset_id,
+                        "music_asset_id": music_asset_id,
+                        "subtitle_asset_id": subtitle_asset_id,
+                        "srt_rel_path": srt_rel_path,
+                        "lut_preset": lut_preset,
+                        "subtitle_mode": subtitle_mode,
+                        "delivery_aspect": delivery_aspect,
+                        "has_voiceover": bool(
+                            reel_info.get("has_voiceover", voiceover_path is not None)
+                        ),
+                        "has_music": bool(reel_info.get("has_music", music_path is not None)),
+                        "ducking_applied": bool(reel_info.get("ducking_applied", False)),
+                        "subtitles_burned": bool(reel_info.get("subtitles_burned", False)),
                     },
                 )
                 await self.repo.create_asset(
@@ -4202,6 +4960,7 @@ class RenderQueueWorker:
             except BaseException:
                 await asyncio.to_thread(_unlink_if_exists_sync, export_sidecar_path)
                 await asyncio.to_thread(_unlink_if_exists_sync, export_mp4_path)
+                await asyncio.to_thread(_unlink_if_exists_sync, export_srt_path)
                 raise
 
             if await self._check_film_should_halt(film_id):

@@ -73,7 +73,10 @@ ANCHOR_DRIFT_MATCH_STRENGTH = 0.65
 _MAX_SEED_EXCLUSIVE = 2**31 - 1
 _LTX_BACKEND = "ltx_i2v"
 _RECAMMASTER_BACKEND = "recammaster_v2v"
+_WAN22_S2V_BACKEND = "wan22_s2v"
 _TRAJECTORY_BACKENDS: frozenset[str] = frozenset({"uni3c_3dcam", "recammaster_v2v"})
+_IMAGE_FRAME_ASSET_KINDS: frozenset[str] = frozenset({"start_frame", "character_ref"})
+_DIALOGUE_AUDIO_ASSET_KINDS: frozenset[str] = frozenset({"voiceover", "music"})
 _EXTRA_OVERRIDE_KEYS: tuple[str, ...] = (
     "engine_backend",
     "visual_style",
@@ -91,6 +94,7 @@ _EXTRA_OVERRIDE_KEYS: tuple[str, ...] = (
     "camera_trajectory",
     "source_video_asset_id",
     "character_ref_asset_ids",
+    "dialogue_audio_asset_id",
 )
 
 
@@ -122,13 +126,58 @@ def _stat_size_sync(path: Path) -> int:
 
 def _shot_to_out(row: dict[str, Any]) -> ShotOut:
     shot_out = format_shot_out(row)
+    updates: dict[str, Any] = {}
     raw_anchor = row.get("anchor_frame_asset_id")
     anchor_frame_asset_id = (
         str(raw_anchor).strip() if isinstance(raw_anchor, str) and raw_anchor.strip() else None
     )
     if shot_out.anchor_frame_asset_id != anchor_frame_asset_id:
-        return shot_out.model_copy(update={"anchor_frame_asset_id": anchor_frame_asset_id})
+        updates["anchor_frame_asset_id"] = anchor_frame_asset_id
+    raw_end = row.get("end_frame_asset_id")
+    end_frame_asset_id = (
+        str(raw_end).strip() if isinstance(raw_end, str) and raw_end.strip() else None
+    )
+    if shot_out.end_frame_asset_id != end_frame_asset_id:
+        updates["end_frame_asset_id"] = end_frame_asset_id
+    if updates:
+        return shot_out.model_copy(update=updates)
     return shot_out
+
+
+async def _validate_end_frame_asset(
+    state: AppState,
+    end_frame_asset_id: str,
+    project_id: str,
+) -> dict[str, Any]:
+    cleaned_id = end_frame_asset_id.strip()
+    if not cleaned_id:
+        raise RequestValidationError("End frame asset ID must not be blank.")
+    asset = await state.repo.get_asset(cleaned_id, project_id=project_id)
+    actual_kind = str(asset.get("kind"))
+    if actual_kind not in _IMAGE_FRAME_ASSET_KINDS:
+        raise RequestValidationError(
+            f"Asset '{cleaned_id}' has kind '{actual_kind}', expected an image asset "
+            "('start_frame' or 'character_ref') for end_frame_asset_id."
+        )
+    return asset
+
+
+async def _validate_dialogue_audio_asset(
+    state: AppState,
+    dialogue_audio_asset_id: str,
+    project_id: str,
+) -> dict[str, Any]:
+    cleaned_id = dialogue_audio_asset_id.strip()
+    if not cleaned_id:
+        raise RequestValidationError("Speech-to-Video dialogue audio asset ID must not be blank.")
+    asset = await state.repo.get_asset(cleaned_id, project_id=project_id)
+    actual_kind = str(asset.get("kind"))
+    if actual_kind not in _DIALOGUE_AUDIO_ASSET_KINDS:
+        raise RequestValidationError(
+            f"Asset '{cleaned_id}' has kind '{actual_kind}', expected 'voiceover' or 'music' "
+            "for dialogue_audio_asset_id."
+        )
+    return asset
 
 
 async def _validate_source_video_asset(
@@ -203,6 +252,15 @@ async def create_shot(
     if payload.start_frame_asset_id is not None:
         await state.repo.get_asset(payload.start_frame_asset_id, project_id=project_id)
 
+    resolved_end_frame_asset_id: str | None = None
+    if payload.end_frame_asset_id is not None:
+        end_frame_asset = await _validate_end_frame_asset(
+            state,
+            payload.end_frame_asset_id,
+            project_id,
+        )
+        resolved_end_frame_asset_id = str(end_frame_asset["id"])
+
     params_to_save = payload.params
     if params_to_save.source_video_asset_id is not None:
         source_video_asset = await _validate_source_video_asset(
@@ -214,6 +272,17 @@ async def create_shot(
         if cleaned_source_id != params_to_save.source_video_asset_id:
             params_to_save = params_to_save.model_copy(
                 update={"source_video_asset_id": cleaned_source_id}
+            )
+    if params_to_save.dialogue_audio_asset_id is not None:
+        dialogue_audio_asset = await _validate_dialogue_audio_asset(
+            state,
+            params_to_save.dialogue_audio_asset_id,
+            project_id,
+        )
+        cleaned_dialogue_id = str(dialogue_audio_asset["id"])
+        if cleaned_dialogue_id != params_to_save.dialogue_audio_asset_id:
+            params_to_save = params_to_save.model_copy(
+                update={"dialogue_audio_asset_id": cleaned_dialogue_id}
             )
     if params_to_save.character_ref_asset_ids:
         validated_refs = await _validate_character_ref_assets(
@@ -231,6 +300,7 @@ async def create_shot(
         project_id=project_id,
         title=cleaned_title,
         start_frame_asset_id=payload.start_frame_asset_id,
+        end_frame_asset_id=resolved_end_frame_asset_id,
         prompt=payload.prompt,
         negative_prompt=payload.negative_prompt,
         preset_id=payload.preset_id,
@@ -256,6 +326,7 @@ async def update_shot(
 ) -> ShotOut:
     fields_set = payload.model_fields_set
     updates: dict[str, Any] = {}
+    existing_shot: dict[str, Any] | None = None
 
     if "title" in fields_set:
         if payload.title is None or not payload.title.strip():
@@ -267,6 +338,20 @@ async def update_shot(
 
     if "start_frame_asset_id" in fields_set:
         updates["start_frame_asset_id"] = payload.start_frame_asset_id
+
+    if payload.clear_end_frame:
+        updates["end_frame_asset_id"] = None
+    elif "end_frame_asset_id" in fields_set:
+        if payload.end_frame_asset_id is None:
+            updates["end_frame_asset_id"] = None
+        else:
+            existing_shot = await state.repo.get_shot(shot_id)
+            end_frame_asset = await _validate_end_frame_asset(
+                state,
+                payload.end_frame_asset_id,
+                str(existing_shot["project_id"]),
+            )
+            updates["end_frame_asset_id"] = str(end_frame_asset["id"])
 
     if "hero_take_id" in fields_set:
         updates["hero_take_id"] = payload.hero_take_id
@@ -286,9 +371,9 @@ async def update_shot(
 
     if "params" in fields_set and payload.params is not None:
         params_to_save = payload.params
-        existing_shot: dict[str, Any] | None = None
         if params_to_save.source_video_asset_id is not None:
-            existing_shot = await state.repo.get_shot(shot_id)
+            if existing_shot is None:
+                existing_shot = await state.repo.get_shot(shot_id)
             source_video_asset = await _validate_source_video_asset(
                 state,
                 params_to_save.source_video_asset_id,
@@ -298,6 +383,19 @@ async def update_shot(
             if cleaned_source_id != params_to_save.source_video_asset_id:
                 params_to_save = params_to_save.model_copy(
                     update={"source_video_asset_id": cleaned_source_id}
+                )
+        if params_to_save.dialogue_audio_asset_id is not None:
+            if existing_shot is None:
+                existing_shot = await state.repo.get_shot(shot_id)
+            dialogue_audio_asset = await _validate_dialogue_audio_asset(
+                state,
+                params_to_save.dialogue_audio_asset_id,
+                str(existing_shot["project_id"]),
+            )
+            cleaned_dialogue_id = str(dialogue_audio_asset["id"])
+            if cleaned_dialogue_id != params_to_save.dialogue_audio_asset_id:
+                params_to_save = params_to_save.model_copy(
+                    update={"dialogue_audio_asset_id": cleaned_dialogue_id}
                 )
         if params_to_save.character_ref_asset_ids:
             if existing_shot is None:
@@ -419,6 +517,9 @@ async def _enqueue_shot_take(
     source_video_asset_id = effective_params.source_video_asset_id
     source_video_filename: str | None = None
     start_frame_name: str | None = None
+    end_frame_name: str | None = None
+    dialogue_audio_asset_id = effective_params.dialogue_audio_asset_id
+    dialogue_audio_name: str | None = None
 
     if engine_backend == _RECAMMASTER_BACKEND:
         if source_video_asset_id is None or not source_video_asset_id.strip():
@@ -440,6 +541,16 @@ async def _enqueue_shot_take(
         )
         source_video_filename = source_video_path.name
     else:
+        if engine_backend == _WAN22_S2V_BACKEND:
+            if shot.start_frame_asset_id is None or not shot.start_frame_asset_id.strip():
+                raise RequestValidationError(
+                    "Wan 2.2 Speech-to-Video requires a start frame portrait image on the shot."
+                )
+            if dialogue_audio_asset_id is None or not dialogue_audio_asset_id.strip():
+                raise RequestValidationError(
+                    "Wan 2.2 Speech-to-Video requires a dialogue audio asset "
+                    "(voiceover or music) in params.dialogue_audio_asset_id."
+                )
         if source_video_asset_id is not None:
             source_video_asset = await _validate_source_video_asset(
                 state,
@@ -453,10 +564,31 @@ async def _enqueue_shot_take(
                 project_id=shot.project_id,
             )
             start_frame_name = Path(str(start_asset["rel_path"])).name
+        if shot.end_frame_asset_id is not None:
+            end_asset = await _validate_end_frame_asset(
+                state,
+                shot.end_frame_asset_id,
+                shot.project_id,
+            )
+            end_frame_name = Path(str(end_asset["rel_path"])).name
+
+    if dialogue_audio_asset_id is not None:
+        dialogue_asset = await _validate_dialogue_audio_asset(
+            state,
+            dialogue_audio_asset_id,
+            shot.project_id,
+        )
+        dialogue_audio_asset_id = str(dialogue_asset["id"])
+        dialogue_audio_name = Path(str(dialogue_asset["rel_path"])).name
 
     if source_video_asset_id != effective_params.source_video_asset_id:
         effective_params = effective_params.model_copy(
             update={"source_video_asset_id": source_video_asset_id}
+        )
+
+    if dialogue_audio_asset_id != effective_params.dialogue_audio_asset_id:
+        effective_params = effective_params.model_copy(
+            update={"dialogue_audio_asset_id": dialogue_audio_asset_id}
         )
 
     if effective_params.character_ref_asset_ids:
@@ -483,6 +615,8 @@ async def _enqueue_shot_take(
         seed=resolved_seed,
         start_frame_name=start_frame_name,
         source_video_filename=source_video_filename,
+        end_frame_name=end_frame_name,
+        dialogue_audio_name=dialogue_audio_name,
     )
     workflow_hash = compiled.workflow_hash
     resolved_params = dict(compiled.resolved_params)
@@ -509,6 +643,14 @@ async def _enqueue_shot_take(
         resolved_params["source_video_asset_id"] = source_video_asset_id
         if source_video_filename is not None:
             resolved_params.setdefault("source_video_filename", source_video_filename)
+    if shot.end_frame_asset_id is not None:
+        resolved_params.setdefault("end_frame_asset_id", shot.end_frame_asset_id)
+        if end_frame_name is not None:
+            resolved_params.setdefault("end_frame_name", end_frame_name)
+    if dialogue_audio_asset_id is not None:
+        resolved_params.setdefault("dialogue_audio_asset_id", dialogue_audio_asset_id)
+        if dialogue_audio_name is not None:
+            resolved_params.setdefault("dialogue_audio_name", dialogue_audio_name)
     if params_override is not None:
         for key in _EXTRA_OVERRIDE_KEYS:
             resolved_params.setdefault(key, effective_params_dict.get(key))
@@ -617,6 +759,7 @@ async def extend_take(
             "seed": None,
             "crop_box": None,
             "source_video_asset_id": None,
+            "dialogue_audio_asset_id": None,
             "auto_extend_count": clamped_auto_extend,
             "character_ref_asset_ids": list(parent_shot.params.character_ref_asset_ids),
             "simulate_oom": False,
@@ -664,6 +807,18 @@ async def extend_take(
         if cleaned_source_id != child_params.source_video_asset_id:
             child_params = child_params.model_copy(
                 update={"source_video_asset_id": cleaned_source_id}
+            )
+
+    if child_params.dialogue_audio_asset_id is not None:
+        dialogue_audio_asset = await _validate_dialogue_audio_asset(
+            state,
+            child_params.dialogue_audio_asset_id,
+            project_id,
+        )
+        cleaned_dialogue_id = str(dialogue_audio_asset["id"])
+        if cleaned_dialogue_id != child_params.dialogue_audio_asset_id:
+            child_params = child_params.model_copy(
+                update={"dialogue_audio_asset_id": cleaned_dialogue_id}
             )
 
     if child_params.character_ref_asset_ids:
@@ -861,6 +1016,10 @@ async def batch_render_project(
             skip_reason = "missing_source_video"
         elif engine_backend != _RECAMMASTER_BACKEND and not shot.start_frame_asset_id:
             skip_reason = "missing_start_frame"
+        elif engine_backend == _WAN22_S2V_BACKEND and not (
+            shot.params.dialogue_audio_asset_id and shot.params.dialogue_audio_asset_id.strip()
+        ):
+            skip_reason = "missing_dialogue_audio"
         elif effective_audio_mode == "ltx_native" and engine_backend != _LTX_BACKEND:
             skip_reason = "invalid_audio_mode"
 

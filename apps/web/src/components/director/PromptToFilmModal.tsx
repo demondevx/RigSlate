@@ -2,7 +2,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowLeft,
+  Captions,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clapperboard,
   Clock,
   Download,
@@ -10,8 +13,12 @@ import {
   History,
   Link2,
   Loader2,
+  Mic,
+  Music,
+  Palette,
   Play,
   Plus,
+  Ratio,
   RotateCcw,
   Scissors,
   SlidersHorizontal,
@@ -51,6 +58,7 @@ import type {
   AudioCrossfadeMs,
   AudioMode,
   CameraPreset,
+  DeliveryAspect,
   DurationSec,
   EngineBackend,
   FilmGenerateRequest,
@@ -60,9 +68,11 @@ import type {
   FilmPlanOut,
   FilmPlanRequest,
   HardwareTierId,
+  LutPreset,
   OutputResolution,
   PlannedShotBeat,
   PromptPolishResponse,
+  SubtitleMode,
   SystemStatus,
   UpscaleEngine,
   VisualStyle,
@@ -104,11 +114,30 @@ interface ModalErrorState {
 const MAX_TITLE_LENGTH = 120;
 const MAX_PROMPT_LENGTH = 4000;
 const MAX_POLISH_INPUT_LENGTH = 2000;
+const MAX_VOICEOVER_LENGTH = 4000;
+const MAX_MUSIC_PROMPT_LENGTH = 500;
 const MIN_PROMPT_LENGTH = 3;
 const MAX_CHARACTER_REFS = 3;
 const FILM_POLL_INTERVAL_MS = 1500;
+const DEFAULT_NARRATOR_VOICE_ID = "bm_george";
 const TWO_K_DISABLED_TOOLTIP =
   "2K requires 16 GB+ VRAM tier or Remote/Colab GPU";
+
+interface FilmFinishingSnapshot {
+  voiceover_script?: string | null;
+  voice_id?: string;
+  music_prompt?: string | null;
+  lut_preset?: LutPreset;
+  subtitle_mode?: SubtitleMode;
+  delivery_aspect?: DeliveryAspect;
+}
+
+interface FinishingSummaryPill {
+  key: "voiceover" | "music" | "lut" | "subtitles" | "delivery";
+  label: string;
+  title?: string;
+  tone: BadgeTone;
+}
 
 const LENGTH_PRESETS: ReadonlyArray<{
   value: FilmLengthPreset;
@@ -217,6 +246,74 @@ const AUDIO_CROSSFADE_OPTIONS: ReadonlyArray<{
   { value: 300, label: "300ms" },
 ];
 
+const NARRATOR_VOICE_OPTIONS: ReadonlyArray<{
+  value: string;
+  label: string;
+  shortLabel: string;
+}> = [
+  {
+    value: "bm_george",
+    label: "George (British Male, Cinema Narrator)",
+    shortLabel: "George",
+  },
+  {
+    value: "af_heart",
+    label: "Heart (American Female, Warm Cinematic)",
+    shortLabel: "Heart",
+  },
+  {
+    value: "af_bella",
+    label: "Bella (American Female, Storytelling)",
+    shortLabel: "Bella",
+  },
+  {
+    value: "am_adam",
+    label: "Adam (American Male, Deep Trailer)",
+    shortLabel: "Adam",
+  },
+  {
+    value: "am_michael",
+    label: "Michael (American Male, Documentary)",
+    shortLabel: "Michael",
+  },
+  {
+    value: "bf_emma",
+    label: "Emma (British Female, Classic Refined)",
+    shortLabel: "Emma",
+  },
+];
+
+const LUT_PRESET_OPTIONS: ReadonlyArray<{
+  value: LutPreset;
+  label: string;
+}> = [
+  { value: "none", label: "None (Original)" },
+  { value: "kodak_2383", label: "Kodak 2383 Print" },
+  { value: "teal_orange", label: "Teal & Orange" },
+  { value: "dark_fantasy_cold", label: "Dark Fantasy Cold" },
+  { value: "anime_vivid", label: "Anime Vivid" },
+  { value: "cinema_noir", label: "Cinema Noir" },
+];
+
+const SUBTITLE_MODE_OPTIONS: ReadonlyArray<{
+  value: SubtitleMode;
+  label: string;
+}> = [
+  { value: "off", label: "Off" },
+  { value: "srt", label: "SRT File" },
+  { value: "burn", label: "Burned In" },
+];
+
+const DELIVERY_ASPECT_OPTIONS: ReadonlyArray<{
+  value: DeliveryAspect;
+  label: string;
+}> = [
+  { value: "source", label: "Match Shot Aspect" },
+  { value: "16:9", label: "16:9 Widescreen" },
+  { value: "2.39:1", label: "2.39:1 Anamorphic" },
+  { value: "9:16", label: "9:16 Vertical Reels" },
+];
+
 const TIER_LABELS: Record<HardwareTierId, { label: string; shortLabel: string }> =
   {
     tier_low_8g: { label: "Low VRAM (8 GB)", shortLabel: "8 GB Tier" },
@@ -255,6 +352,109 @@ function isAudioCrossfadeMs(value: number): value is AudioCrossfadeMs {
 
 function isUpscaleEngine(value: string): value is UpscaleEngine {
   return UPSCALE_ENGINE_OPTIONS.some((option) => option.value === value);
+}
+
+function isLutPreset(value: string): value is LutPreset {
+  return LUT_PRESET_OPTIONS.some((option) => option.value === value);
+}
+
+function isDeliveryAspect(value: string): value is DeliveryAspect {
+  return DELIVERY_ASPECT_OPTIONS.some((option) => option.value === value);
+}
+
+function getNarratorVoiceShortLabel(voiceId: string | undefined): string {
+  const target = voiceId ?? DEFAULT_NARRATOR_VOICE_ID;
+  const matched = NARRATOR_VOICE_OPTIONS.find((opt) => opt.value === target);
+  return matched ? matched.shortLabel : target;
+}
+
+function getLutPresetLabel(lutPreset: LutPreset): string {
+  const matched = LUT_PRESET_OPTIONS.find((opt) => opt.value === lutPreset);
+  return matched ? matched.label : lutPreset;
+}
+
+function getSubtitleModeLabel(mode: SubtitleMode): string {
+  const matched = SUBTITLE_MODE_OPTIONS.find((opt) => opt.value === mode);
+  return matched ? matched.label : mode;
+}
+
+function getDeliveryAspectLabel(aspect: DeliveryAspect): string {
+  const matched = DELIVERY_ASPECT_OPTIONS.find((opt) => opt.value === aspect);
+  return matched ? matched.label : aspect;
+}
+
+function buildFinishingSummaryPills(
+  snapshot: FilmFinishingSnapshot,
+): FinishingSummaryPill[] {
+  const pills: FinishingSummaryPill[] = [];
+
+  const trimmedVoiceover = (snapshot.voiceover_script ?? "").trim();
+  if (trimmedVoiceover.length > 0) {
+    const voiceLabel = getNarratorVoiceShortLabel(snapshot.voice_id);
+    pills.push({
+      key: "voiceover",
+      label: `Voiceover: ${voiceLabel}`,
+      title: trimmedVoiceover,
+      tone: "accent",
+    });
+  }
+
+  const trimmedMusic = (snapshot.music_prompt ?? "").trim();
+  if (trimmedMusic.length > 0) {
+    const compactMusic =
+      trimmedMusic.length > 32
+        ? `${trimmedMusic.slice(0, 29).trimEnd()}...`
+        : trimmedMusic;
+    pills.push({
+      key: "music",
+      label: `Music: ${compactMusic}`,
+      title: trimmedMusic,
+      tone: "accent",
+    });
+  }
+
+  if (snapshot.lut_preset && snapshot.lut_preset !== "none") {
+    pills.push({
+      key: "lut",
+      label: `LUT: ${getLutPresetLabel(snapshot.lut_preset)}`,
+      tone: "neutral",
+    });
+  }
+
+  if (snapshot.subtitle_mode && snapshot.subtitle_mode !== "off") {
+    pills.push({
+      key: "subtitles",
+      label: `Subtitles: ${getSubtitleModeLabel(snapshot.subtitle_mode)}`,
+      tone: "neutral",
+    });
+  }
+
+  if (snapshot.delivery_aspect && snapshot.delivery_aspect !== "source") {
+    pills.push({
+      key: "delivery",
+      label: `Delivery: ${getDeliveryAspectLabel(snapshot.delivery_aspect)}`,
+      tone: "neutral",
+    });
+  }
+
+  return pills;
+}
+
+function renderFinishingPillIcon(
+  key: FinishingSummaryPill["key"],
+): React.JSX.Element {
+  switch (key) {
+    case "voiceover":
+      return <Mic className="h-3 w-3 shrink-0" aria-hidden="true" />;
+    case "music":
+      return <Music className="h-3 w-3 shrink-0" aria-hidden="true" />;
+    case "lut":
+      return <Palette className="h-3 w-3 shrink-0" aria-hidden="true" />;
+    case "subtitles":
+      return <Captions className="h-3 w-3 shrink-0" aria-hidden="true" />;
+    case "delivery":
+      return <Ratio className="h-3 w-3 shrink-0" aria-hidden="true" />;
+  }
 }
 
 function isActiveFilmStatus(status: FilmJobStatus): boolean {
@@ -432,6 +632,12 @@ export function PromptToFilmModal({
   const engineSelectId = `${baseId}-engine`;
   const audioSelectId = `${baseId}-audio`;
   const crossfadeSelectId = `${baseId}-crossfade`;
+  const finishingPanelId = `${baseId}-finishing-panel`;
+  const voiceoverScriptId = `${baseId}-voiceover-script`;
+  const narratorVoiceId = `${baseId}-narrator-voice`;
+  const musicPromptId = `${baseId}-music-prompt`;
+  const lutSelectId = `${baseId}-lut-preset`;
+  const deliveryAspectId = `${baseId}-delivery-aspect`;
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
@@ -440,6 +646,9 @@ export function PromptToFilmModal({
   const polishAbortRef = useRef<AbortController | null>(null);
   const wasOpenRef = useRef<boolean>(false);
   const notifiedCompletedIdsRef = useRef<Set<string>>(new Set());
+  const submittedFinishingByJobIdRef = useRef<
+    Record<string, FilmFinishingSnapshot>
+  >({});
 
   const [step, setStep] = useState<ModalStep>("brief");
   const [title, setTitle] = useState<string>("");
@@ -461,6 +670,14 @@ export function PromptToFilmModal({
   const [audioCrossfadeMs, setAudioCrossfadeMs] =
     useState<AudioCrossfadeMs>(150);
   const [selectedRefIds, setSelectedRefIds] = useState<string[]>([]);
+  const [finishingExpanded, setFinishingExpanded] = useState<boolean>(true);
+  const [voiceoverScript, setVoiceoverScript] = useState<string>("");
+  const [voiceId, setVoiceId] = useState<string>(DEFAULT_NARRATOR_VOICE_ID);
+  const [musicPrompt, setMusicPrompt] = useState<string>("");
+  const [lutPreset, setLutPreset] = useState<LutPreset>("none");
+  const [subtitleMode, setSubtitleMode] = useState<SubtitleMode>("off");
+  const [deliveryAspect, setDeliveryAspect] =
+    useState<DeliveryAspect>("source");
 
   const [plan, setPlan] = useState<FilmPlanOut | null>(null);
   const [editableShots, setEditableShots] = useState<PlannedShotBeat[]>([]);
@@ -689,22 +906,46 @@ export function PromptToFilmModal({
     if (systemStatus?.hardware.tier_overridden) {
       payload.tier_override = systemStatus.hardware.active_tier;
     }
+    const trimmedVoiceover = voiceoverScript.trim();
+    if (trimmedVoiceover.length > 0) {
+      payload.voiceover_script = trimmedVoiceover;
+      payload.voice_id = voiceId;
+    }
+    const trimmedMusic = musicPrompt.trim();
+    if (trimmedMusic.length > 0) {
+      payload.music_prompt = trimmedMusic;
+    }
+    if (lutPreset !== "none") {
+      payload.lut_preset = lutPreset;
+    }
+    if (subtitleMode !== "off") {
+      payload.subtitle_mode = subtitleMode;
+    }
+    if (deliveryAspect !== "source") {
+      payload.delivery_aspect = deliveryAspect;
+    }
     return payload;
   }, [
     aspectRatio,
     audioCrossfadeMs,
     audioMode,
+    deliveryAspect,
     effectiveOutputResolution,
     effectiveSelectedRefIds,
     effectiveUpscaleEngine,
     engineBackend,
+    lutPreset,
+    musicPrompt,
     prompt,
+    subtitleMode,
     subtleFilmGrain,
     systemStatus?.hardware.active_tier,
     systemStatus?.hardware.tier_overridden,
     targetDurationSec,
     title,
     visualStyle,
+    voiceId,
+    voiceoverScript,
   ]);
 
   const handlePolishPrompt = async () => {
@@ -849,6 +1090,14 @@ export function PromptToFilmModal({
       if (controller.signal.aborted) {
         return;
       }
+      submittedFinishingByJobIdRef.current[job.id] = {
+        voiceover_script: requestPayload.voiceover_script,
+        voice_id: requestPayload.voice_id,
+        music_prompt: requestPayload.music_prompt,
+        lut_preset: requestPayload.lut_preset,
+        subtitle_mode: requestPayload.subtitle_mode,
+        delivery_aspect: requestPayload.delivery_aspect,
+      };
       setActiveFilmId(job.id);
       setActiveFilmFallback(job);
       queryClient.setQueryData(["film-job", job.id], job);
@@ -1091,6 +1340,72 @@ export function PromptToFilmModal({
   const activeStyleHint =
     VISUAL_STYLE_OPTIONS.find((option) => option.value === visualStyle)?.hint ??
     "";
+
+  const activeFinishingCount = useMemo(() => {
+    let count = 0;
+    if (voiceoverScript.trim().length > 0) count += 1;
+    if (musicPrompt.trim().length > 0) count += 1;
+    if (lutPreset !== "none") count += 1;
+    if (subtitleMode !== "off") count += 1;
+    if (deliveryAspect !== "source") count += 1;
+    return count;
+  }, [deliveryAspect, lutPreset, musicPrompt, subtitleMode, voiceoverScript]);
+
+  const storyboardFinishingPills = useMemo(() => {
+    if (!plan) {
+      return [];
+    }
+    const trimmedVo = voiceoverScript.trim();
+    const trimmedMusic = musicPrompt.trim();
+    return buildFinishingSummaryPills({
+      voiceover_script:
+        plan.voiceover_script !== undefined
+          ? plan.voiceover_script
+          : trimmedVo.length > 0
+            ? trimmedVo
+            : null,
+      voice_id: plan.voice_id ?? voiceId,
+      music_prompt:
+        plan.music_prompt !== undefined
+          ? plan.music_prompt
+          : trimmedMusic.length > 0
+            ? trimmedMusic
+            : null,
+      lut_preset: plan.lut_preset ?? lutPreset,
+      subtitle_mode: plan.subtitle_mode ?? subtitleMode,
+      delivery_aspect: plan.delivery_aspect ?? deliveryAspect,
+    });
+  }, [
+    deliveryAspect,
+    lutPreset,
+    musicPrompt,
+    plan,
+    subtitleMode,
+    voiceId,
+    voiceoverScript,
+  ]);
+
+  const progressFinishingPills = useMemo(() => {
+    if (!activeFilmJob) {
+      return [];
+    }
+    const fallback = submittedFinishingByJobIdRef.current[activeFilmJob.id];
+    return buildFinishingSummaryPills({
+      voiceover_script:
+        activeFilmJob.voiceover_script !== undefined
+          ? activeFilmJob.voiceover_script
+          : fallback?.voiceover_script,
+      voice_id: activeFilmJob.voice_id ?? fallback?.voice_id,
+      music_prompt:
+        activeFilmJob.music_prompt !== undefined
+          ? activeFilmJob.music_prompt
+          : fallback?.music_prompt,
+      lut_preset: activeFilmJob.lut_preset ?? fallback?.lut_preset,
+      subtitle_mode: activeFilmJob.subtitle_mode ?? fallback?.subtitle_mode,
+      delivery_aspect:
+        activeFilmJob.delivery_aspect ?? fallback?.delivery_aspect,
+    });
+  }, [activeFilmJob]);
 
   const canPlan =
     projectId !== null &&
@@ -2017,6 +2332,244 @@ export function PromptToFilmModal({
                   </section>
                 </div>
               </div>
+
+              {/* Audio, Look & Delivery Finishing Section */}
+              <section
+                aria-label="Audio, Look and Delivery"
+                data-testid="director-finishing-section"
+                className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#0B0C10]"
+              >
+                <button
+                  type="button"
+                  aria-expanded={finishingExpanded}
+                  aria-controls={finishingPanelId}
+                  onClick={() => setFinishingExpanded((prev) => !prev)}
+                  className="flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-white/[0.03] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#E05A2B]"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <Mic
+                      className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]"
+                      aria-hidden="true"
+                    />
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#ECEEF2]">
+                      Audio, Look &amp; Delivery
+                    </span>
+                    <Badge
+                      tone={activeFinishingCount > 0 ? "accent" : "neutral"}
+                      mono={activeFinishingCount > 0}
+                    >
+                      {activeFinishingCount > 0
+                        ? `${activeFinishingCount} active`
+                        : "Optional"}
+                    </Badge>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2 text-[11px] text-[#9CA3B2]">
+                    <span className="hidden sm:inline">
+                      Voiceover, Score, 3D LUT, Subtitles &amp; Aspect
+                    </span>
+                    {finishingExpanded ? (
+                      <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </div>
+                </button>
+
+                {finishingExpanded && (
+                  <div
+                    id={finishingPanelId}
+                    className="space-y-3.5 border-t border-white/[0.06] px-4 py-3.5"
+                  >
+                    <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.6fr)]">
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor={voiceoverScriptId}
+                            className="block text-xs font-medium text-[#C8CEDB]"
+                          >
+                            Voiceover Narration
+                          </label>
+                          {voiceoverScript.length > 0 && (
+                            <span className="font-mono-tabular text-[11px] text-[#9CA3B2]">
+                              {voiceoverScript.length} / {MAX_VOICEOVER_LENGTH}
+                            </span>
+                          )}
+                        </div>
+                        <textarea
+                          id={voiceoverScriptId}
+                          data-testid="director-voiceover-script"
+                          aria-label="Film Voiceover Script"
+                          rows={2}
+                          maxLength={MAX_VOICEOVER_LENGTH}
+                          value={voiceoverScript}
+                          disabled={isPlanning}
+                          onChange={(event) =>
+                            setVoiceoverScript(event.target.value)
+                          }
+                          placeholder="Optional narrator voiceover script (synthesized locally with Kokoro-82M)..."
+                          className="min-h-[76px] w-full min-w-0 resize-y rounded-lg border border-white/[0.08] bg-[#111318] px-3 py-2 text-xs leading-relaxed text-[#ECEEF2] placeholder:text-[#8C93A3] transition-colors enabled:hover:border-white/[0.16] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] disabled:opacity-45"
+                        />
+                      </div>
+
+                      <div className="min-w-0 space-y-1.5">
+                        <label
+                          htmlFor={narratorVoiceId}
+                          className="block text-xs font-medium text-[#C8CEDB]"
+                        >
+                          Narrator Voice
+                        </label>
+                        <select
+                          id={narratorVoiceId}
+                          data-testid="director-voice-select"
+                          aria-label="Film Narrator Voice"
+                          value={voiceId}
+                          disabled={isPlanning}
+                          onChange={(event) => setVoiceId(event.target.value)}
+                          className={NATIVE_SELECT_CLASSES}
+                        >
+                          {NARRATOR_VOICE_OPTIONS.map((option) => (
+                            <option
+                              key={option.value}
+                              value={option.value}
+                              className="bg-[#111318] text-[#ECEEF2]"
+                            >
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                        <p className="text-[11px] leading-snug text-[#9CA3B2]">
+                          Local Kokoro-82M narration mixed with automatic music
+                          ducking.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="min-w-0 space-y-1.5">
+                      <label
+                        htmlFor={musicPromptId}
+                        className="block text-xs font-medium text-[#C8CEDB]"
+                      >
+                        Background Music Score
+                      </label>
+                      <input
+                        id={musicPromptId}
+                        data-testid="director-music-prompt"
+                        aria-label="Film Music Prompt"
+                        type="text"
+                        maxLength={MAX_MUSIC_PROMPT_LENGTH}
+                        value={musicPrompt}
+                        disabled={isPlanning}
+                        onChange={(event) => setMusicPrompt(event.target.value)}
+                        placeholder="Optional ACE-Step instrumental score prompt, e.g. subtle piano and cello..."
+                        className="min-h-[44px] sm:min-h-[36px] w-full min-w-0 rounded-lg border border-white/[0.08] bg-[#111318] px-3 text-xs text-[#ECEEF2] placeholder:text-[#8C93A3] transition-colors enabled:hover:border-white/[0.16] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] disabled:opacity-45"
+                      />
+                    </div>
+
+                    <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3">
+                      <div className="min-w-0 space-y-1.5">
+                        <label
+                          htmlFor={lutSelectId}
+                          className="block text-xs font-medium text-[#C8CEDB]"
+                        >
+                          Film Look (3D LUT)
+                        </label>
+                        <select
+                          id={lutSelectId}
+                          data-testid="director-lut-select"
+                          aria-label="Film Look LUT"
+                          value={lutPreset}
+                          disabled={isPlanning}
+                          onChange={(event) => {
+                            const nextVal = event.target.value;
+                            if (isLutPreset(nextVal)) {
+                              setLutPreset(nextVal);
+                            }
+                          }}
+                          className={NATIVE_SELECT_CLASSES}
+                        >
+                          {LUT_PRESET_OPTIONS.map((option) => (
+                            <option
+                              key={option.value}
+                              value={option.value}
+                              className="bg-[#111318] text-[#ECEEF2]"
+                            >
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="min-w-0 space-y-1.5">
+                        <span className="block text-xs font-medium text-[#C8CEDB]">
+                          Subtitles
+                        </span>
+                        <div
+                          role="group"
+                          aria-label="Film Subtitles Mode"
+                          className="grid grid-cols-3 gap-1.5"
+                        >
+                          {SUBTITLE_MODE_OPTIONS.map((option) => {
+                            const selected = subtitleMode === option.value;
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                data-testid={`director-subtitle-${option.value}`}
+                                aria-pressed={selected}
+                                disabled={isPlanning}
+                                onClick={() => setSubtitleMode(option.value)}
+                                className={[
+                                  "min-h-[44px] sm:min-h-[36px] min-w-0 truncate rounded-lg border px-2 text-xs font-semibold transition-colors",
+                                  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]",
+                                  "disabled:cursor-not-allowed disabled:opacity-45",
+                                  selected
+                                    ? "border-[#E05A2B] bg-[#E05A2B]/16 text-[#FFFFFF]"
+                                    : "border-white/[0.08] bg-[#111318] text-[#B5BCCB] enabled:hover:border-white/[0.16] enabled:hover:text-[#F2F4F8]",
+                                ].join(" ")}
+                              >
+                                {option.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="min-w-0 space-y-1.5">
+                        <label
+                          htmlFor={deliveryAspectId}
+                          className="block text-xs font-medium text-[#C8CEDB]"
+                        >
+                          Delivery Aspect
+                        </label>
+                        <select
+                          id={deliveryAspectId}
+                          data-testid="director-delivery-aspect-select"
+                          aria-label="Film Delivery Aspect"
+                          value={deliveryAspect}
+                          disabled={isPlanning}
+                          onChange={(event) => {
+                            const nextVal = event.target.value;
+                            if (isDeliveryAspect(nextVal)) {
+                              setDeliveryAspect(nextVal);
+                            }
+                          }}
+                          className={NATIVE_SELECT_CLASSES}
+                        >
+                          {DELIVERY_ASPECT_OPTIONS.map((option) => (
+                            <option
+                              key={option.value}
+                              value={option.value}
+                              className="bg-[#111318] text-[#ECEEF2]"
+                            >
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </section>
             </form>
           )}
 
@@ -2098,6 +2651,25 @@ export function PromptToFilmModal({
                     </dd>
                   </div>
                 </dl>
+
+                {storyboardFinishingPills.length > 0 && (
+                  <div
+                    data-testid="director-storyboard-finishing-pills"
+                    className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-3"
+                  >
+                    {storyboardFinishingPills.map((pill) => (
+                      <Badge
+                        key={pill.key}
+                        tone={pill.tone}
+                        title={pill.title}
+                        className="max-w-full overflow-hidden"
+                      >
+                        {renderFinishingPillIcon(pill.key)}
+                        <span className="truncate">{pill.label}</span>
+                      </Badge>
+                    ))}
+                  </div>
+                )}
               </section>
 
               {/* Shot Cards Header */}
@@ -2427,6 +2999,24 @@ export function PromptToFilmModal({
                         activeFilmJob.audio_crossfade_ms,
                       )}
                     </p>
+                    {progressFinishingPills.length > 0 && (
+                      <div
+                        data-testid="director-progress-finishing-pills"
+                        className="flex flex-wrap items-center gap-1.5 pt-1"
+                      >
+                        {progressFinishingPills.map((pill) => (
+                          <Badge
+                            key={pill.key}
+                            tone={pill.tone}
+                            title={pill.title}
+                            className="max-w-full overflow-hidden"
+                          >
+                            {renderFinishingPillIcon(pill.key)}
+                            <span className="truncate">{pill.label}</span>
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
