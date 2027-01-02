@@ -37,26 +37,27 @@ ZIP_FILE_MODE_EXECUTABLE = 0o100755
 VERSION_PATTERN = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]*$")
 
 # Strict public release hygiene exclusions (matched case-insensitively across path segments).
+ALLOWED_DOT_SEGMENTS: frozenset[str] = frozenset(
+    {
+        ".gitignore",
+        ".gitattributes",
+        ".github",
+        ".editorconfig",
+        ".npmrc",
+        ".python-version",
+    }
+)
 EXCLUDED_PATH_SEGMENTS: frozenset[str] = frozenset(
     {
         "documentation",
-        ".git",
-        ".agents",
-        ".claude",
-        ".cursor",
-        ".rigslate",
         "node_modules",
-        ".venv",
         "__pycache__",
         "test-results",
         "playwright-report",
         "dist-release",
     }
 )
-EXCLUDED_SEGMENT_PREFIXES: tuple[str, ...] = (
-    ".praxloop",
-    ".env",
-)
+EXCLUDED_SEGMENT_PREFIXES: tuple[str, ...] = (".env",)
 EXCLUDED_FILENAME_GLOBS: tuple[str, ...] = (
     "*.db*",
     "*.sqlite*",
@@ -123,6 +124,8 @@ def is_excluded_path(rel_posix: str) -> bool:
         return True
     for part in parts:
         lower = part.lower()
+        if lower.startswith(".") and lower not in ALLOWED_DOT_SEGMENTS:
+            return True
         if lower in EXCLUDED_PATH_SEGMENTS:
             return True
         if any(lower.startswith(prefix) for prefix in EXCLUDED_SEGMENT_PREFIXES):

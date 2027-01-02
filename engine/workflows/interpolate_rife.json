@@ -26,7 +26,7 @@
   "3": {
     "class_type": "FrameInterpolate",
     "inputs": {
-      "model": ["2", 0],
+      "interp_model": ["2", 0],
       "images": ["1", 0],
       "multiplier": 2
     },

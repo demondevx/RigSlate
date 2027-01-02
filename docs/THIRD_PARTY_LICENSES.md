@@ -12,10 +12,11 @@
 The RigSlate repository is licensed under the **MIT License** (see [LICENSE](../LICENSE)). This MIT grant covers all original source code and manifests authored in this repository:
 
 - Studio web frontend (`apps/web`)
-- Local FastAPI control plane, SQLite layer, hardware profiler, workflow compiler, and model downloader (`apps/server`)
-- Parameterized ComfyUI API workflow templates and pinned node manifest (`engine/workflows/`, `engine/nodes_manifest.json`)
-- Open-weight model lockfile and built-in camera preset definitions (`registry/models.json`, `registry/presets.json`)
-- Platform installers, CLI utilities, Dockerfiles, tests, and documentation (`scripts/`, `docker/`, `tests/`, `docs/`)
+- Local FastAPI control plane, SQLite layer, hardware profiler, workflow compiler, Kokoro-82M CPU ONNX voiceover engine, PIL subtitle/title renderer, and model downloader (`apps/server`)
+- 5 calibrated 17x17x17 `.cube` 3D Film LUTs (`assets/luts/`)
+- 17 parameterized ComfyUI API workflow templates and pinned node manifest (`engine/workflows/`, `engine/nodes_manifest.json`)
+- 73-entry open-weight model lockfile and 24 built-in camera preset definitions (`registry/models.json`, `registry/presets.json`)
+- Platform installers, CLI utilities, Windows release bundle packager, Dockerfiles, tests, and documentation (`scripts/`, `docker/`, `tests/`, `docs/`)
 
 Third-party model weights, camera LoRAs, and external runtime engines are **not** committed to or vendored in this repository. Each third-party model and runtime component remains subject to its respective upstream license.
 
@@ -147,7 +148,7 @@ RigSlate avoids linking or vendoring copyleft runtime engines into the MIT codeb
 
 ### Pinned External ComfyUI Custom Nodes
 
-The following custom node packages are installed externally inside `~/.rigslate/engine/ComfyUI/custom_nodes/` (or the engine Docker image) at the commit SHAs pinned in `engine/nodes_manifest.json`. None of their source files are vendored in RigSlate.
+The following 5 custom node packages are installed externally inside `~/.rigslate/engine/ComfyUI/custom_nodes/` (or the engine Docker image) at the commit SHAs pinned in `engine/nodes_manifest.json`. None of their source files are vendored in RigSlate. All 17 RigSlate v0.3.0 workflows (including ACE-Step 1.5, Practical-RIFE v4.26, Wan 2.2 FLF2V, and Wan 2.2 S2V) run on ComfyUI core nodes plus these 5 pinned packs with zero additional custom nodes required.
 
 | Custom Node Package | Upstream Repository | License | Required Tiers |
 | :--- | :--- | :--- | :--- |
@@ -165,16 +166,22 @@ The following custom node packages are installed externally inside `~/.rigslate/
 
 ## Application Library Dependency Hygiene
 
-Direct Python dependencies declared in `apps/server/pyproject.toml` (including FastAPI, Uvicorn, Pydantic, SQLAlchemy, Alembic, aiosqlite, httpx, Pillow, psutil, PyYAML, websockets, and optional local ONNX TTS runtime `onnxruntime`) and frontend dependencies declared in `apps/web/package.json` (including React, Vite, Tailwind CSS, TanStack Query, Zustand, Three.js, and Lucide) use permissive open-source licenses (`MIT`, `BSD`, `Apache-2.0`, `ISC`, or `HPND`). GPL-licensed Python or JavaScript libraries are not added to RigSlate application packages.
+Direct Python dependencies declared in `apps/server/pyproject.toml` (FastAPI, Uvicorn, Pydantic, Pydantic Settings, SQLAlchemy, Alembic, aiosqlite, httpx, NumPy, `onnxruntime`, Pillow, psutil, python-multipart, PyYAML, and websockets) and frontend dependencies declared in `apps/web/package.json` (React, Vite, Tailwind CSS, TanStack Query, Zustand, Three.js, and Lucide) use permissive open-source licenses (`MIT`, `BSD`, `Apache-2.0`, `ISC`, or `HPND`).
 
-### Local Voiceover TTS Runtime and Lexicon Notices
+Zero GPL-licensed Python or JavaScript libraries are imported or bundled in MIT-licensed `apps/server` or `apps/web`:
+
+- **Zero GPL `espeak-ng` dependency:** Local Kokoro-82M voiceover phonemization runs directly in Python using bundled `Apache-2.0` English US/UK IPA lexicons derived from `hexgrad/misaki` (`apps/server/rigslate_server/audio/data/`) plus `MIT`-licensed `onnxruntime`.
+- **Zero `libfreetype` dependency for titles and subtitles:** Opening title cards, end credits, and burned-in cinema subtitles are rendered with Pillow (`PIL`) PNG overlays composited by out-of-process FFmpeg, avoiding FFmpeg `drawtext`/`libfreetype` build dependencies.
+- **Bundled 3D Film LUTs (`assets/luts/`):** All five 17x17x17 `.cube` LUT files (`kodak_2383.cube`, `teal_orange.cube`, `dark_fantasy_cold.cube`, `anime_vivid.cube`, `cinema_noir.cube`) are original RigSlate assets released under the `MIT` License.
+
+### Local Voiceover TTS Runtime and v0.3.0 Component Notices
 
 | Component | Upstream Repository / Project | License | Role in RigSlate |
 | :--- | :--- | :--- | :--- |
-| `onnxruntime` | `https://github.com/microsoft/onnxruntime` | `MIT` | Optional CPU/GPU inference runtime for local Kokoro-82M ONNX voiceover synthesis |
-| `hexgrad/misaki` IPA lexicons | `https://github.com/hexgrad/misaki` | `Apache-2.0` | English grapheme-to-phoneme IPA lexicons for Kokoro-82M local voiceover synthesis |
-| Kokoro-82M v1.0 ONNX | `onnx-community/Kokoro-82M-v1.0-ONNX` | `Apache-2.0` | Ungated FP32 and Q8F16 ONNX acoustic voiceover checkpoints |
-| Kokoro-82M Voice Packs | `rsxdalv/Kokoro-82M-safetensors` | `Apache-2.0` | Six SafeTensors speaker voice embeddings (`af_heart`, `af_bella`, `am_adam`, `am_michael`, `bf_emma`, `bm_george`) |
-| Practical-RIFE v4.26 | `Comfy-Org/frame_interpolation` | `MIT` | ComfyUI native optical-flow frame interpolation checkpoint (`rife_v4.26.safetensors`) |
-| ACE-Step 1.5 Turbo AIO | `Comfy-Org/ace_step_1.5_ComfyUI_files` | `Apache-2.0` | ComfyUI native instrumental film score checkpoint (`ace_step_1.5_turbo_aio.safetensors`) |
+| `onnxruntime` | `https://github.com/microsoft/onnxruntime` | `MIT` | Local CPU/ONNX inference runtime for Kokoro-82M v1.0 voiceover synthesis |
+| `hexgrad/misaki` IPA lexicons | `https://github.com/hexgrad/misaki` | `Apache-2.0` | Bundled US/UK English grapheme-to-phoneme IPA lexicons for Kokoro-82M (zero GPL `espeak-ng`) |
+| Kokoro-82M v1.0 ONNX | `onnx-community/Kokoro-82M-v1.0-ONNX` | `Apache-2.0` | Ungated FP32 and compact Q8F16 ONNX acoustic voiceover checkpoints |
+| Kokoro-82M Voice Packs | `rsxdalv/Kokoro-82M-safetensors` | `Apache-2.0` | Six pure SafeTensors speaker voice embeddings (`af_heart`, `af_bella`, `am_adam`, `am_michael`, `bf_emma`, `bm_george`) |
+| Practical-RIFE v4.26 | `Comfy-Org/frame_interpolation` | `MIT` | ComfyUI native optical-flow frame interpolation checkpoint (`rife_v4.26.safetensors`, `24`/`48`/`60 fps`) |
+| ACE-Step 1.5 Turbo AIO | `Comfy-Org/ace_step_1.5_ComfyUI_files` | `Apache-2.0` | ComfyUI native instrumental cinema film score checkpoint (`ace_step_1.5_turbo_aio.safetensors`) |
 | Wan 2.2 S2V 14B & Wav2Vec2 | `Comfy-Org/Wan_2.2_ComfyUI_Repackaged`, `QuantStack/Wan2.2-S2V-14B-GGUF` | `Apache-2.0` | Audio-driven talking lip-sync diffusion backbones (`FP8`, `GGUF Q4_K_M`) and `wav2vec2_large_english_fp16` audio encoder |

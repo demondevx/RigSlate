@@ -909,6 +909,21 @@ def _phonemize_single_word(
     ):
         return " ".join(_LETTER_PHONEMES[ch] for ch in normalized if ch in _LETTER_PHONEMES)
 
+    # 7. Closed English compound words (e.g. voiceover -> voice + over, keyframe -> key + frame).
+    if normalized.isalpha() and len(normalized) >= 7:
+        lower_word = normalized.lower()
+        for split_idx in range(len(lower_word) - 3, 2, -1):
+            left = lower_word[:split_idx]
+            right = lower_word[split_idx:]
+            left_hit = _direct_lookup(left, gold, silver)
+            if left_hit is None:
+                continue
+            right_hit = _direct_lookup(right, gold, silver) or _lookup_morphological(
+                right, gold, silver, british=british
+            )
+            if right_hit is not None:
+                return f"{left_hit}{right_hit}"
+
     # 7. Clean grapheme-to-phoneme fallback for rare OOV words.
     if normalized not in oov_words:
         oov_words.append(normalized)

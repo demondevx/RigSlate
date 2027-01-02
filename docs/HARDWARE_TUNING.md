@@ -7,7 +7,7 @@
 
 # Hardware Tuning Guide
 
-This guide documents how RigSlate classifies local GPUs, guides `< 8 GB` VRAM workstations to Remote / Colab GPU Connect or Mock Mode, configures Wan 2.2 Dual-Expert MoE and LTX-2.3 2-Stage HD (including the LTX-2.3 Camera Control LoRA) per VRAM tier, applies Windows WDDM headroom, runs SeedVR2 `1080p` and `2K` temporal video upscaling, pre-conditions 24 fps MMAudio synthesis and CIELAB-anchored long-video chains, evicts GPU memory across model switches, sizes hardware for 3D camera layers, and runs CUDA smoke verification suites.
+This guide documents how RigSlate v0.3.0 classifies local GPUs, configures Wan 2.2 Dual-Expert MoE (I2V and Start+End Frame FLF2V), Wan 2.2 S2V talking lip-sync, and LTX-2.3 2-Stage HD (including the LTX-2.3 Camera Control LoRA) per VRAM tier, applies Windows WDDM headroom, runs SeedVR2 `1080p` and `2K` temporal video upscaling, Practical-RIFE v4.26 frame interpolation, CPU Kokoro-82M voiceover, ACE-Step 1.5 music scores, 24 fps MMAudio Foley, CIELAB-anchored long-video chains, VRAM eviction across model switches, 3D camera layers, and CUDA smoke verification suites.
 
 ## 1. 4-Tier GPU VRAM Execution Matrix
 
@@ -18,39 +18,33 @@ At startup, RigSlate queries `nvidia-smi` for GPU model, total VRAM, and free VR
 | `tier_low_8g` | `< 10240 MiB` (8-10 GB) | 24 GB | Single-backbone Wan 2.2 TI2V 5B (`Wan2.2-TI2V-5B-Q4_K_M.gguf`) | GGUF Q4_K_M (`UnetLoaderGGUF`) | `832x480` (480p) | `6 / 8` | `20` | `1080p` (`SeedVR2 3B FP8`) | ~10.14 GB (9.44 GiB) | 25 GB | CPU (`umt5-xxl-encoder-Q4_K_M.gguf`) | `VAEDecodeTiled`, `tiled_vae_encode=False` | Off |
 | `tier_mid_12g` | `>= 10240 MiB` (11-15 GB) | 32 GB | Wan 2.2 I2V 14B Dual-Expert MoE (`HighNoise` + `LowNoise` Q5_K_M GGUF) | GGUF Q5_K_M (`UnetLoaderGGUF`) | `832x480` (480p) | `8 / 10` | `12` | `1080p` (`SeedVR2 3B FP8`) | ~29.21 GB (27.21 GiB) | 50 GB | CPU (`umt5-xxl-encoder-Q4_K_M.gguf`) | `VAEDecodeTiled`, `tiled_vae_encode=False` | On |
 | `tier_std_16g` | `>= 15360 MiB` (16-20 GB) | 32 GB | Wan 2.2 I2V 14B Dual-Expert MoE (`HighNoise` + `LowNoise` FP8 720p) | FP8 E4M3FN (`UNETLoader`) | `1280x720` (720p) | `8 / 25` | `0` | `1080p` / `2K` (`3B` / `7B Sharp FP8`) | ~39.30 GB (36.60 GiB) | 65 GB | CPU (`umt5_xxl_fp8_e4m3fn_scaled.safetensors`) | `VAEDecodeTiled`, `tiled_vae_encode=False` | On |
-| `tier_pro_24g` | `>= 22528 MiB` (24 GB+) | 32-64 GB | Wan 2.2 I2V 14B Dual-Expert MoE (`HighNoise` + `LowNoise` FP8 720p) | FP8 E4M3FN / BF16 (`UNETLoader`) | `1280x720` (720p native) | `8 / 25` | `0` | `1080p` / `2K` (`3B` / `7B Sharp FP8`) | ~41.37 GB (38.53 GiB) | 80 GB | GPU default (`umt5_xxl_fp8_e4m3fn_scaled.safetensors`) | Untiled `VAEDecode`, `tiled_vae_encode=False` | Off |
+| `tier_pro_24g` | `>= 22528 MiB` (24 GB+) | 32-64 GB | Wan 2.2 I2V 14B Dual-Expert MoE (`HighNoise` + `LowNoise` FP8 720p) | FP8 E4M3FN / BF16 (`UNETLoader`) | `1280x720` (720p native) | `8 / 25` | `0` | `1080p` / `2K` (`3B` / `7B Sharp FP8`) | ~41.38 GB (38.54 GiB) | 80 GB | GPU default (`umt5_xxl_fp8_e4m3fn_scaled.safetensors`) | Untiled `VAEDecode`, `tiled_vae_encode=False` | Off |
 
-### Under-8 GB VRAM GPUs and Remote / Colab GPU Connect
+### Under-8 GB VRAM GPUs and Local Preview Mode
 
 Local video diffusion requires at least `8 GB` (`8192 MiB`, `MINIMUM_LOCAL_VRAM_MB` in `profiler.py`) of dedicated NVIDIA CUDA VRAM. On laptops with 4 GB or 6 GB GPUs, integrated graphics, or CPU-only hosts:
 
-- **Automatic low-VRAM detection:** `/api/v1/system/status` reports `below_minimum_vram: true` with a plain-language `minimum_vram_warning`, and the Studio UI surfaces an immediate advisory banner instead of letting local renders silently fail with `CUDA_OOM`.
-- **Smart launcher defaults:** `Start-RigSlate.bat` and `./start-rigslate.sh` detect GPUs below `7680 MiB` (distinguishing 8 GB class cards from 6 GB and lower) and automatically launch in zero-GPU Mock Mode unless `--remote-url` or `--comfyui` is provided.
-- **1-Click Remote / Colab GPU Connect:** Keep RigSlate's Studio UI, Prompt-to-Film planner, SQLite database, and project library local while offloading diffusion to a 16 GB+ cloud or Google Colab ComfyUI GPU:
-  1. Start ComfyUI on a cloud GPU or Colab tunnel (for example, an HTTPS proxy/tunnel URL or a private LAN address).
-  2. Launch locally with:
-     ```bash
-     # Linux / macOS
-     ./start-rigslate.sh --remote-url https://<your-remote-comfyui-url>
-     ```
-     ```cmd
-     :: Windows
-     Start-RigSlate.bat --remote-url https://<your-remote-comfyui-url>
-     ```
-  3. Or open the Studio UI Hardware Pill / Settings, paste the Remote or Colab ComfyUI URL, and click **Test Connection** (`POST /api/v1/system/engine/test-connection`), which validates `/system_stats`, sends `ngrok-skip-browser-warning: true` automatically, measures round-trip latency, and saves `allow_lan_engine: true` with `managed_engine: false`.
+- **Automatic first-run detection:** `/api/v1/system/status` reports `below_minimum_vram: true` with a plain-language `minimum_vram_warning`, and the first-run Welcome and Local GPU Setup modal offers 1-click **Preview Mode** instead of letting local renders fail with `CUDA_OOM`.
+- **Smart launcher defaults:** `Start-RigSlate.bat` and `./start-rigslate.sh` detect GPUs below `7680 MiB` (distinguishing 8 GB class cards from 6 GB and lower) and automatically launch in zero-GPU Preview Mode (`--mock`) unless `--comfyui` or `--remote-url` is provided.
+- **Full CPU capabilities on any PC:** Storyboard planning, Prompt-to-Film templates, local CPU Kokoro-82M ONNX voiceover (0 GB VRAM), `.mp3`/`.wav` soundtrack import, 3-stem auto-ducking, 5 3D Film LUTs, PIL titles/credits/subtitles, and FFmpeg delivery exports all run locally without a CUDA GPU.
+- **Advanced Settings (Optional Remote ComfyUI URL):** If you run a separate LAN or remote GPU workstation hosting ComfyUI, you can optionally point RigSlate to it under Studio **Advanced Settings** (or via `--remote-url <url>`), where **Test Connection** (`POST /api/v1/system/engine/test-connection`) validates `/system_stats` and measures latency before saving `allow_lan_engine: true` with `managed_engine: false`.
 
 ### Starter Pack Contents and Disk Budgets
 
-Every model across the 61-weight catalog in `registry/models.json` uses ungated `.safetensors` or `.gguf` weights with pinned SHA-256 checksums:
+Every entry across the 73-model catalog in `registry/models.json` uses ungated `.safetensors`, `.gguf`, or `.onnx` weights with pinned SHA-256 checksums:
 
 - **`tier_low_8g` (~10.14 GB / 9.44 GiB download, 25 GB free disk):** `wan22_ti2v_5b_gguf_q4_k_m`, `umt5_xxl_gguf_q4_k_m`, `wan22_vae_fp16`, `clip_vision_h_fp16`, `wan_lightx2v_rank32_lora`.
 - **`tier_mid_12g` (~29.21 GB / 27.21 GiB download, 50 GB free disk):** `wan22_i2v_14b_gguf_q5_k_m` (HighNoise), `wan22_i2v_14b_low_noise_gguf_q5_k_m` (LowNoise), `umt5_xxl_gguf_q4_k_m`, `wan21_vae_fp16`, `clip_vision_h_fp16`, `wan_lightx2v_lightning_lora`, `wan_lightx2v_lightning_low_noise_lora`.
 - **`tier_std_16g` (~39.30 GB / 36.60 GiB download, 65 GB free disk):** `wan22_i2v_14b_fp8_e4m3fn` (HighNoise), `wan22_i2v_14b_low_noise_fp8` (LowNoise), `umt5_xxl_fp8_e4m3fn`, `wan21_vae_fp16`, `clip_vision_h_fp16`, `wan_lightx2v_lightning_lora`, `wan_lightx2v_lightning_low_noise_lora`.
-- **`tier_pro_24g` (~41.37 GB / 38.53 GiB download, 80 GB free disk):** `wan22_i2v_14b_fp8_e4m3fn`, `wan22_i2v_14b_low_noise_fp8`, `umt5_xxl_fp8_e4m3fn`, `wan21_vae_fp16`, `clip_vision_h_fp16`, `wan_lightx2v_lightning_lora`, `wan_lightx2v_lightning_low_noise_lora`, `uni3c_pcd_controller`, `realesrgan_x4plus`, `rife_v4`.
+- **`tier_pro_24g` (~41.38 GB / 38.54 GiB download, 80 GB free disk):** `wan22_i2v_14b_fp8_e4m3fn`, `wan22_i2v_14b_low_noise_fp8`, `umt5_xxl_fp8_e4m3fn`, `wan21_vae_fp16`, `clip_vision_h_fp16`, `wan_lightx2v_lightning_lora`, `wan_lightx2v_lightning_low_noise_lora`, `uni3c_pcd_controller`, `realesrgan_x4plus`, `rife_v4` (`Practical-RIFE v4.26`).
 
 Optional pipeline weights download on demand into dedicated subdirectories under `<models_dir>` (mapped automatically into ComfyUI via `extra_model_paths.yaml`):
 
 - **Camera LoRAs (`models/loras/`):** ~150 MB to 360 MB each (~7.23 GB if all 24 Wan presets are installed), plus `camera-controls-ltx-2.3.safetensors` (`ltx23_camera_controls_lora`, ~337 MB) for LTX-2.3 directional camera motion.
+- **Local CPU Voiceover TTS (`models/tts/`):** `kokoro_82m_v1.onnx` (FP32, ~325.5 MB) or compact `kokoro_82m_v1_q8f16.onnx` (Q8F16, ~86.0 MB), plus 6 pure `.safetensors` speaker voices (~522 KB each). Runs on CPU (`0 GB` VRAM).
+- **Cinema Music Score (`models/checkpoints/`):** `ace_step_1.5_turbo_aio.safetensors` (`acestep_15_turbo_aio`, ~10.03 GB, 8 GB+ GPUs) for original instrumental film scores.
+- **Practical-RIFE v4.26 Frame Interpolator (`models/frame_interpolation/`):** `rife_v4.26.safetensors` (`rife_v4`, ~22.7 MB, 8 GB+ GPUs) for `24`/`48`/`60 fps` interpolation.
+- **Wan 2.2 S2V Talking Lip-Sync (`models/diffusion_models/` and `models/audio_encoders/`):** `wav2vec2_large_english_fp16.safetensors` (~631 MB) paired with `wan2.2_s2v_14B_fp8_scaled.safetensors` (~16.39 GB, 16-24 GB+) or `Wan2.2-S2V-14B-Q4_K_M.gguf` (~13.86 GB, 8-12 GB+).
 - **SeedVR2 Temporal Video Upscaler Stack (`models/diffusion_models/` and `models/vae/`):**
   - `seedvr2_3b_fp8_e4m3fn.safetensors` (`seedvr2_3b_fp8`, ~3.39 GB) for `1080p` upscaling across all 8 GB+ tiers.
   - `seedvr2_7b_sharp_fp8_e4m3fn.safetensors` (`seedvr2_7b_sharp_fp8`, ~8.24 GB) for `2K (2560x1440)` and high-detail `1080p` upscaling on 16-24 GB+ tiers.
@@ -59,7 +53,7 @@ Optional pipeline weights download on demand into dedicated subdirectories under
 - **Photorealistic Start-Frame Checkpoint (`models/checkpoints/`):** `RealVisXL_V5.0_fp16.safetensors` (`realvisxl_v5_fp16`, ~6.94 GB).
 - **MMAudio Foley Stack (`models/mmaudio/`):** 4 FP16 weights totaling ~5.1 GB.
 
-Keep the recommended free disk buffer available for resumable `.part` transfers in `<models_dir>/.downloads/`, intermediate frames, and rendered MP4 takes.
+Keep the recommended free disk buffer available for resumable `.part` transfers in `<models_dir>/.downloads/`, intermediate frames, and rendered MP4 takes. You can inspect model disk consumption and reclaim unused non-Starter-Pack weights safely at any time via the Studio Model Disk Manager (`GET /api/v1/models/disk-usage` and `POST /api/v1/models/cleanup-unused`) or relocate your Models folder inline during first-run setup or in Settings.
 
 ### Decode-Only Tiled VAE (`VAEDecodeTiled`, `tiled_vae_encode=False`)
 
@@ -73,7 +67,8 @@ Keep the recommended free disk buffer available for resumable `.part` transfers 
 - **UMT5-XXL CPU offload:** Keeping UMT5-XXL on `device="cpu"` frees roughly 3.7 GB (GGUF Q4_K_M) to 6.7 GB (FP8 E4M3FN) of VRAM during prompt encoding on 8 GB, 12 GB, and 16 GB tiers. Prompt encoding adds only a few seconds on CPU while preventing immediate out-of-memory failures when the DiT loads.
 - **Unified block swapping (`20 / 12 / 0 / 0`):** `tier_low_8g` streams `20` transformer blocks between host RAM and VRAM; `tier_mid_12g` streams `12` blocks; `tier_std_16g` and `tier_pro_24g` keep `0` blocks swapped. Ensure the host meets the minimum system RAM floor (24 GB for 8 GB GPUs, 32 GB for 12 GB GPUs) so OS paging does not stall sampling.
 - **Dimension stride and temporal frame clamping:**
-  - Wan 2.2, Wan 2.1, Uni3C, and ReCamMaster align width and height to multiples of `16` and clamp frame counts to `4k + 1` (for example, 3s at 16 fps -> `49` frames; 5s at 16 fps -> `81` frames).
+  - Wan 2.2 (I2V and FLF2V), Wan 2.1, Uni3C, and ReCamMaster align width and height to multiples of `16` and clamp frame counts to `4k + 1` (for example, 3s at 16 fps -> `49` frames; 5s at 16 fps -> `81` frames).
+  - Wan 2.2 S2V talking lip-sync targets `768x768` on 16-24 GB+ GPUs (`wan22_s2v_fp8.json`) and `512x512` on 8-12 GB GPUs (`wan22_s2v_gguf.json`).
   - LTX-2.3 2-Stage HD aligns Stage-1 half-resolution latents to multiples of `32` (producing multiples of `64` after 2x spatial latent upscaling, such as `640x352 -> 1280x704` on 16-24 GB+ and `416x224 -> 832x448` on 8-12 GB) and clamps frame counts to `8k + 1` (minimum `25` frames for duration-based clips).
   - SeedVR2 delivers exact `1080p` and `2K` output dimensions per aspect ratio (table below).
 
@@ -108,7 +103,7 @@ effective_vram = total_vram          # Linux hosts
 
 You can manually override the detected profile from three places:
 
-1. **First-Run Setup Wizard:** Select a different tier in the Hardware Profile dropdown.
+1. **First-Run Welcome and Local GPU Setup:** Select a different tier in the Hardware Profile dropdown.
 2. **Studio Top Bar:** Click the GPU Status Pill and choose a value under **Tier Override** (persisted via `PATCH /api/v1/system/settings`).
 3. **Environment variable:** Set `RIGSLATE_HARDWARE_TIER_OVERRIDE=<tier_id>` before starting the server.
 
@@ -131,18 +126,26 @@ curl -X PATCH http://127.0.0.1:8420/api/v1/system/settings \
   -d '{"clear_tier_override": true}'
 ```
 
-## 3. Wan 2.2 Dual-Expert MoE, Step-Distillation Tuning, and LTX-2.3 2-Stage HD
+## 3. Wan 2.2 Dual-Expert MoE (I2V & FLF2V), Wan 2.2 S2V, and LTX-2.3 2-Stage HD
 
-### Wan 2.2 Dual-Expert MoE Architecture
+### Wan 2.2 Dual-Expert MoE Architecture (I2V and Start+End Frame FLF2V)
 
-On `tier_mid_12g`, `tier_std_16g`, and `tier_pro_24g`, RigSlate compiles Wan 2.2 I2V 14B (`wan22_i2v_gguf.json` and `wan22_i2v_fp8.json`) as a true two-expert Mixture-of-Experts denoising chain instead of a single-pass sampler:
+On `tier_mid_12g`, `tier_std_16g`, and `tier_pro_24g`, RigSlate compiles Wan 2.2 I2V 14B (`wan22_i2v_gguf.json` and `wan22_i2v_fp8.json`) and Start+End Frame FLF2V (`wan22_flf2v_gguf.json` and `wan22_flf2v_fp8.json`) as a true two-expert Mixture-of-Experts denoising chain instead of a single-pass sampler:
 
 - **16-24 GB+ FP8 720p (`tier_std_16g`, `tier_pro_24g`):** Loads `wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors` (`HighNoise`) and `wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors` (`LowNoise`) via `UNETLoader` at `1280x720`.
 - **12 GB GGUF Q5_K_M (`tier_mid_12g`):** Loads `Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf` (`HighNoise`) and `Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf` (`LowNoise`) via `UnetLoaderGGUF` at `832x480`.
+- **Zero-Extra-Download Start+End Frame (FLF2V):** Uses ComfyUI core `WanFirstLastFrameToVideo` with the exact same Wan 2.2 Dual-Expert MoE Starter Pack weights (`8` steps in `fast_draft`, `12` steps in quality modes) to interpolate smoothly from Frame A to Frame B with Stage Frame A -> Frame B preview.
 - **Paired `ModelSamplingSD3(shift=5.0)` and chained `KSamplerAdvanced`:** Each expert branch runs through `ModelSamplingSD3(shift=5.0)`. The compiler splits denoising at `split_step = steps // 2`:
   - **Pass 1 (High-Noise Expert):** `KSamplerAdvanced` runs `start_at_step=0` to `end_at_step=split_step` with `add_noise="enable"` and `return_with_leftover_noise="enable"`, carrying the Camera Motion LoRA (and High-Noise LightX2V LoRA when step-distilled) to establish global scene layout and camera motion.
   - **Pass 2 (Low-Noise Expert):** Chained `KSamplerAdvanced` receives the noisy latent from Pass 1 and runs `start_at_step=split_step` to `end_at_step=steps` with `add_noise="disable"` and `return_with_leftover_noise="disable"` (with paired Low-Noise LightX2V LoRA when step-distilled) to sharpen micro-texture, lighting, and surface fidelity before VAE decoding.
 - **8 GB Low-VRAM Preservation (`tier_low_8g`):** Preserves the compact single-backbone Wan 2.2 TI2V 5B (`Wan2.2-TI2V-5B-Q4_K_M.gguf`) with `ModelSamplingSD3(shift=5.0)` and a single `KSamplerAdvanced` pass (`start_at_step=0`, `end_at_step=steps`, `return_with_leftover_noise="disable"`, LightX2V Rank-32, CFG `1.5`), avoiding dual 14B model swaps on 8-10 GB cards.
+
+### Wan 2.2 S2V 14B Talking Lip-Sync (`wan22_s2v`)
+
+Audio-driven talking-character animation uses ComfyUI native core `AudioEncoderLoader`, `AudioEncoderEncode`, and `WanSoundImageToVideo` (`wan22_s2v_fp8.json` and `wan22_s2v_gguf.json`) driven directly by Kokoro-82M voiceover WAVs or uploaded dialogue tracks:
+
+- **16-24 GB+ tiers (`tier_std_16g`, `tier_pro_24g`):** Loads `wan2.2_s2v_14B_fp8_scaled.safetensors` (~16.39 GB) + `wav2vec2_large_english_fp16.safetensors` (~631 MB) at `768x768`.
+- **8-12 GB tiers (`tier_low_8g`, `tier_mid_12g`):** Uses quantized `Wan2.2-S2V-14B-Q4_K_M.gguf` (~13.86 GB) via `UnetLoaderGGUF` + `wav2vec2_large_english_fp16.safetensors` with `VAEDecodeTiled` at `512x512`.
 
 ### Step-Distillation vs. Full CFG Operating Regimes
 
@@ -213,24 +216,27 @@ RigSlate provides five explicit `visual_style` modes shared across Start-Frame g
 
 When `visual_style="live_action_realism"` (with `model_preference="auto"`) or `model_preference="realvisxl_v5"` is selected, RigSlate compiles `startframe_realvisxl.json` using `dpmpp_2m` + `karras` at `26` steps and `cfg=5.5`. Start-frame canvas sizing scales safely by VRAM tier (`1280x720` on 16-24 GB+, `1024x576` on 12 GB, `832x480` on 8 GB for `16:9`), with `VAEDecodeTiled` below 24 GB and optional SDXL IP-Adapter FaceID conditioning for 1-3 character reference portraits (InsightFace on CPU below 24 GB, CUDA on 24 GB+).
 
-## 5. Automatic VRAM Eviction (`POST /free`), SeedVR2 1080p/2K Upscaling, 24 fps MMAudio, and CIELAB Drift Matching
+## 5. VRAM Eviction (`POST /free`), SeedVR2, Practical-RIFE v4.26, 3-Stem Audio, and Cinema Finishing
 
-RigSlate enforces single-GPU serial execution (`_gpu_lock`) inside `RenderQueueWorker` so image generation, video diffusion, audio synthesis, and SeedVR2 temporal upscaling never compete for VRAM concurrently.
+RigSlate enforces single-GPU serial execution (`_gpu_lock`) inside `RenderQueueWorker` so image generation, video diffusion, music synthesis, audio Foley, SeedVR2 upscaling, and Practical-RIFE interpolation never compete for VRAM concurrently.
 
-Every compiled workflow computes a deterministic `model_signature` capturing the workflow template, diffusion weights (including Dual-Expert High/Low-Noise pairs and LTX-2.3 spatial upscaler), text encoder and device, VAE, distillation LoRAs, camera LoRA, and post-render enhancers (`upscale_2x`, `interpolate_fps`). Pipeline families use non-overlapping signature prefixes:
+Every compiled workflow computes a deterministic `model_signature` capturing the workflow template, diffusion weights, text encoder and device, VAE, distillation LoRAs, camera LoRA, and post-render enhancers. Pipeline families use non-overlapping signature prefixes:
 
-- Start-frame generation: `startframe:` (`RealVisXL V5.0 FP16`, `FLUX.1-schnell FP8`, or `SDXL Turbo FP16`, plus optional IP-Adapter FaceID or PuLID FLUX for 1-3 character references)
-- Wan 2.2 I2V: `wan22_i2v_gguf.json|...` or `wan22_i2v_fp8.json|...`
+- Start-frame generation: `startframe:` (`RealVisXL V5.0 FP16`, `FLUX.1-schnell FP8`, or `SDXL Turbo FP16`)
+- Wan 2.2 I2V & FLF2V: `wan22_i2v_gguf.json|...`, `wan22_i2v_fp8.json|...`, `wan22_flf2v_gguf.json|...`, `wan22_flf2v_fp8.json|...`
+- Wan 2.2 S2V Talking Lip-Sync: `wan22_s2v:`
 - Wan 2.1 I2V: `wan21:`
 - LTX-2.3 2-Stage HD I2V: `ltx23:`
 - Uni3C 3D camera paths: `uni3c:`
 - ReCamMaster V2V: `recammaster:`
 - Universal Post-Render MMAudio Foley & SFX: `mmaudio:`
+- ACE-Step 1.5 Turbo AIO Film Score: `acestep15:`
 - SeedVR2 1080p / 2K Temporal Video Upscaling: `seedvr2:`
+- Practical-RIFE v4.26 Frame Interpolation: `rife_v4|rife_v4.26.safetensors|...`
 
 ### Eviction Triggers
 
-1. **Cross-pipeline and model-stack switches:** Whenever the next job's `model_signature` differs from the previous completed job (for example, switching from RealVisXL start-frame generation to Wan 2.2, then MMAudio, then SeedVR2), RigSlate sends ComfyUI:
+1. **Cross-pipeline and model-stack switches:** Whenever the next job's `model_signature` differs from the previous completed job (for example, switching from RealVisXL start-frame generation to Wan 2.2, then MMAudio, then ACE-Step 1.5, then SeedVR2, then Practical-RIFE v4.26), RigSlate sends ComfyUI:
 
 ```json
 POST /free
@@ -247,33 +253,34 @@ When a shot or Prompt-to-Film job requests `output_resolution="1080p"` or `"2k"`
 | Target Output | Supported Tiers | SeedVR2 Model Weight | VRAM Policy |
 | :--- | :--- | :--- | :--- |
 | **`1080p`** (`1920x1080` at `16:9`) | All 4 tiers (`tier_low_8g`, `tier_mid_12g`, `tier_std_16g`, `tier_pro_24g`) | `seedvr2_3b_fp8` (`seedvr2_3b_fp8_e4m3fn.safetensors`, ~3.39 GB) + `seedvr2_ema_vae_fp16` (~501 MB); 16-24 GB+ may also opt into `seedvr2_7b_sharp_fp8` | Requests for `seedvr2_7b` on 8-12 GB automatically fall back to `seedvr2_3b` for safe VRAM usage |
-| **`2K`** (`2560x1440` at `16:9`) | 16-24 GB+ only (`tier_std_16g`, `tier_pro_24g`, or 16 GB+ Remote/Colab GPU) | `seedvr2_7b_sharp_fp8` (`seedvr2_7b_sharp_fp8_e4m3fn.safetensors`, ~8.24 GB) + `seedvr2_ema_vae_fp16` (~501 MB) | Blocked cleanly on `tier_low_8g` and `tier_mid_12g` with an actionable error recommending `1080p` (`seedvr2_3b`) or Remote GPU |
+| **`2K`** (`2560x1440` at `16:9`) | 16-24 GB+ only (`tier_std_16g`, `tier_pro_24g`) | `seedvr2_7b_sharp_fp8` (`seedvr2_7b_sharp_fp8_e4m3fn.safetensors`, ~8.24 GB) + `seedvr2_ema_vae_fp16` (~501 MB) | Blocked cleanly on `tier_low_8g` and `tier_mid_12g` with an actionable error recommending `1080p` (`seedvr2_3b`) |
 
 Execution sequence preserving VRAM and audio:
 
 1. **Pre-upscale eviction:** After Stage-1 video generation (and Stage-2 MMAudio if enabled), `RenderQueueWorker` calls `POST /free` to evict video and audio models before loading SeedVR2.
 2. **Temporal-consistent upscaling:** ComfyUI runs `upscale_seedvr2.json` at the clip's probed FPS and target `1080p` or `2K` dimensions using tiled EMA VAE encoding/decoding across temporal chunks.
-3. **Post-upscale eviction and AAC audio preservation:** RigSlate flushes SeedVR2 weights via `POST /free` and automatically re-muxes the original synchronized AAC audio track (from LTX-2.3 Native AV or MMAudio) onto the upscaled video with `probe_av_sync` verification so audio is never lost during upscaling.
+3. **Post-upscale eviction and AAC audio preservation:** RigSlate flushes SeedVR2 weights via `POST /free` and automatically re-muxes the original synchronized AAC audio track onto the upscaled video with `probe_av_sync` verification so audio is never lost during upscaling.
 
-### Smooth 24 fps MMAudio Pre-Conditioning & Foley Synthesis (`mmaudio:`)
+### Practical-RIFE v4.26 Frame Interpolation (`interpolate_rife.json`)
 
-When a shot enables post-render video-to-audio synthesis (`audio_mode="mmaudio"`), RigSlate executes a sequential two-stage GPU handoff (`mmaudio_v2a.json`, signature prefix `mmaudio:`) compatible with every video backend (`wan22_i2v`, `wan21_i2v`, `ltx_i2v`, `uni3c_3dcam`, and `recammaster_v2v`) without holding video and audio models in VRAM at the same time:
+When a shot requests `24`, `48`, or `60 fps` smooth frame interpolation, RigSlate executes ComfyUI native core `FrameInterpolationModelLoader` + `FrameInterpolate` (`rife_v4.26.safetensors`, ~22.7 MB in `models/frame_interpolation/`) in a dedicated VRAM-flushed post-pass (`POST /free` before and after) and automatically re-muxes the clip's existing synchronized AAC audio track so sound stays locked (`<= 40 ms` A/V sync).
 
-1. **Post-Stage-1 eviction:** After Stage-1 video diffusion completes and writes the raw MP4 take to disk, `RenderQueueWorker` calls `POST /free` (`unload_models=true, free_memory=true`) and clears the tracked model signature to completely evict the video DiT, VAE, and text encoder from GPU memory.
-2. **Smooth 24 fps pre-conditioning:** Before uploading the video to ComfyUI, `prepare_video_for_mmaudio_sync` resamples the Stage-1 clip cleanly to 24 fps video-only H.264 using FFmpeg `minterpolate=fps=24:mi_mode=blend,format=yuv420p` and feeds `VHS_LoadVideo(force_rate=24)`. This eliminates 16 fps frame-cadence stutter inside MMAudio's Synchformer temporal aligner and records the exact probed video duration for synthesis.
-3. **Stage-2 MMAudio load (~5.1 GB FP16) & grounded ambient fallback:** ComfyUI loads the ~5.1 GB FP16 MMAudio stack (`mmaudio_large_44k_v2_fp16`, `mmaudio_vae_44k_fp16`, `mmaudio_synchformer_fp16`, and `apple_DFN5B-CLIP-ViT-H-14-384_fp16`) into the cleared GPU heap with `steps=25`, `cfg=4.0`, `force_offload=true`, and anti-artifact negative prompts (`music, speech, static, buzzing, harsh noise, distortion, clipping, mismatched footsteps`). When `audio_prompt` is left empty, `build_grounded_ambient_audio_prompt` strips camera/lens/style jargon and footstep triggers from the scene prompt and derives a grounded environmental ambient foley prompt matching visible motion.
-4. **Post-Stage-2 eviction and exact-duration atomic mux:** After fetching the synthesized FLAC output, RigSlate issues `POST /free` (`unload_models=true, free_memory=true`) again before `mux_video_and_audio_atomic` bounds the audio with `apad` + `atrim` to the exact probed video duration and writes a stereo 48 kHz 192 kbps AAC + H.264 `+faststart` MP4 with `<= 40 ms` A/V alignment.
+### Local CPU Kokoro-82M Voiceover, ACE-Step 1.5 Music, and 24 fps MMAudio
 
-Because Stage-1 video diffusion, Stage-2 MMAudio (~5.1 GB FP16), and Stage-3 SeedVR2 never occupy GPU memory concurrently, peak VRAM stays safely within budget across all four tiers (`tier_low_8g`, `tier_mid_12g`, `tier_std_16g`, and `tier_pro_24g`).
+- **Local CPU Kokoro-82M ONNX Voiceover (`0 GB` VRAM):** Executes directly inside the Python server via `onnxruntime` on CPU using `kokoro_82m_v1.onnx` (~325.5 MB FP32) or `kokoro_82m_v1_q8f16.onnx` (~86.0 MB compact) and 6 pure `.safetensors` voices (`af_heart`, `af_bella`, `am_adam`, `am_michael`, `bf_emma`, `bm_george`) with bundled Apache-2.0 US/UK IPA lexicons (zero GPL `espeak-ng`, zero GPU contention). Outputs 24 kHz WAV narration with exact per-sentence timings for `.srt` and burned-in subtitles.
+- **ACE-Step 1.5 Turbo AIO Film Score (`acestep15:`):** Runs ComfyUI native `CheckpointLoaderSimple`, `ModelSamplingAuraFlow`, `TextEncodeAceStepAudio1.5`, `ConditioningZeroOut`, `EmptyAceStep1.5LatentAudio`, `KSampler`, `VAEDecodeAudio`, and `SaveAudio` (`music_acestep15.json`, ~10.03 GB checkpoint, 8 GB+ GPUs) with `POST /free` eviction before and after generation. Users can also import existing `.mp3` or `.wav` tracks directly with zero VRAM usage.
+- **Smooth 24 fps MMAudio Foley (`mmaudio:`):** Executes in a VRAM-flushed post-pass (`POST /free` before/after) with 24 fps FFmpeg pre-conditioning (`minterpolate=fps=24:mi_mode=blend`) and grounded environmental ambient prompt fallback (~5.1 GB FP16, fits all 8 GB+ tiers).
 
-### CIELAB Luminance / Color Drift Matching and Loudness-Normalized Film Export
+Because video diffusion, MMAudio (~5.1 GB), ACE-Step 1.5 (~10.03 GB), SeedVR2 (~3.9-8.7 GB), and Practical-RIFE v4.26 (~22.7 MB) execute serially with `POST /free` eviction between stages, peak VRAM stays safely within budget across all four tiers.
 
-When chaining shots via **Extend Shot**, **Auto-Extend Sequence**, or the **1-Prompt Prompt-to-Film Director** (up to 36 shots / 3 minutes):
+### CIELAB Drift Matching, 3-Stem Auto-Ducking, and Cinema Finishing (CPU / FFmpeg + PIL)
 
-- **CIELAB anchor matching (`match_frame_color_lab`, `strength=0.65`):** Before seeding a chained continuation from the prior segment's last frame, RigSlate aligns the extracted continuation frame's perceptual CIELAB luminance and color distribution back toward the sequence anchor frame (using LittleCMS / Pillow LAB transforms with delta-E regression guard). This prevents progressive contrast washout, exposure creeping, and color cast drift over multi-segment chains.
-- **Per-clip `-18 LUFS` normalization:** `export_rough_cut_reel` normalizes each audible clip via FFmpeg EBU R128 `loudnorm=I=-18:TP=-1.5:LRA=11` and resamples to stereo 48 kHz before concatenation so quiet ambient takes and louder action takes sit at balanced loudness across cuts.
-- **Digital-silence guard:** Before applying `loudnorm`, `detect_audio_volume` checks each clip's mean volume (`> -60.0 dB`). Silent or video-only takes bypass `loudnorm` and receive bounded stereo silence (`anullsrc`) so FFmpeg's loudness filter never hits NaN/Inf samples.
-- **Bounded transitions and `<= 40 ms` A/V alignment:** Supports `0`, `150`, or `300 ms` triangular `acrossfade` transitions and applies bounded `apad` + `atrim` to exact concatenated video length, keeping `av_sync_delta_ms <= 40 ms` across all crossfade settings.
+All timeline assembly and Cinema Finishing operations run locally on CPU via out-of-process FFmpeg and Pillow (`PIL`, zero `libfreetype` dependency, zero VRAM impact):
+
+- **CIELAB anchor matching (`match_frame_color_lab`, `strength=0.65`):** Aligns continuation frames back toward the sequence anchor frame across chained shots (up to 36 shots / 3 minutes) to prevent progressive exposure and tint drift.
+- **3-stem auto-ducking and loudness normalization:** Mixes Dialogue/Voiceover, Foley/SFX, and Music stems using FFmpeg `sidechaincompress` (`-10 dB` music ducking under speech), silence-guarded EBU R128 loudness normalization (`-16` / `-18 LUFS`), and bounded `apad`/`atrim` alignment keeping `av_sync_delta_ms <= 40 ms`.
+- **5 bundled 17x17x17 `.cube` 3D Film LUTs (`assets/luts/`):** Applies `Kodak 2383`, `Teal & Orange`, `Dark Fantasy Cold`, `Anime Vivid`, or `Cinema Noir` via FFmpeg `lut3d`.
+- **Lockstep transitions, PIL overlays, and delivery framing:** Combines `xfade` + `acrossfade` (`dissolve`, `dip_to_black`, `whip`), PIL-rendered opening title cards, end credits, and burned-in cinema subtitles (plus sidecar `.srt`), and `16:9` / `2.39:1 Anamorphic` / `9:16 Vertical Reels` delivery framing (`cover` or `contain`).
 
 ### Manual VRAM Flush Commands
 
@@ -300,7 +307,7 @@ RigSlate organizes camera direction into three progressive control layers with d
 
 | Control Layer | Backend ID | Additional Weights | Recommended VRAM | Minimum Practical Config | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Layer 1: Camera Motion LoRAs** | `wan22_i2v` / `wan21_i2v` / `ltx_i2v` | Wan Camera LoRAs (~150-360 MB) or LTX-2.3 Camera Controls LoRA (~337 MB) | 8-24 GB+ (all tiers) | `tier_low_8g` @ 480p, 6 steps | Fastest path; 24 preset-driven cinematography moves with trigger-phrase injection |
+| **Layer 1: Camera Motion LoRAs** | `wan22_i2v` / `wan22_flf2v` / `wan21_i2v` / `ltx_i2v` | Wan Camera LoRAs (~150-360 MB) or LTX-2.3 Camera Controls LoRA (~337 MB) | 8-24 GB+ (all tiers) | `tier_low_8g` @ 480p, 6 steps | Fastest path; 24 preset-driven cinematography moves with trigger-phrase injection |
 | **Layer 2: 3D Camera Paths (Uni3C)** | `uni3c_3dcam` | `Wan21_Uni3C_controlnet_fp16.safetensors` (~2.0 GB) | **16-24 GB+** (`tier_std_16g`, `tier_pro_24g`) | `tier_std_16g`, 32 GB RAM | Conditions Wan I2V with per-frame `4x4 [R\|t]` camera extrinsics and FOV from the 3D spline viewport |
 | **Layer 3: Video Re-Filming (ReCamMaster)** | `recammaster_v2v` | `Wan2_1_kwai_recammaster_1_3B_step20000_bf16.safetensors` (~3.0 GB) | **24 GB+** (`tier_pro_24g`; 16 GB at 480p/3s) | `tier_std_16g` @ 480p, 3s clip, 32-64 GB RAM | Encodes full source clip through 3D VAE and re-renders perspective along a new 3D trajectory at full CFG `5.0` |
 
@@ -326,11 +333,11 @@ ReCamMaster runs in BF16 precision, encodes every frame of the uploaded source v
 
 - **SeedVR2 Temporal Upscaling (`seedvr2_3b` / `seedvr2_7b`, recommended for 1080p / 2K):** Temporal-aware video upscaling preserving fine textures and motion coherence across frames without per-frame shimmer (see Section 5 above).
 - **Fast 2x Spatial Upscaling (`realesrgan_x4plus`, ~67 MB):** Runs Real-ESRGAN 4x followed by a 0.5x Lanczos downscale for fast per-frame 2x output (`832x480` -> `1664x960`) when speed is prioritized over temporal diffusion upscaling.
-- **Frame Interpolation (`rife_v4`, ~12 MB):** Interpolates 16 fps renders to `24`, `48`, or `60` fps with cache clearing every 10 frames (`clear_cache_after_n_frames=10`) to keep post-render VRAM flat. Real audio streams from LTX-2.3 or MMAudio are preserved verbatim; video-only renders remain video-only without synthetic audio fabrication.
+- **Practical-RIFE v4.26 Interpolation (`rife_v4`, ~22.7 MB):** Interpolates 16 fps or 24 fps renders to `24`, `48`, or `60 fps` in a VRAM-flushed ComfyUI native core post-pass (`interpolate_rife.json`) while preserving real audio streams verbatim (`<= 40 ms` A/V sync).
 
 ## 7. Live Hardware Telemetry and GPU Smoke Verification Runners
 
-Query the local control plane at any time to confirm detected GPU metrics, effective VRAM after WDDM adjustment, active tier, and static tier profiles:
+Query the local control plane at any time to confirm detected GPU metrics, effective VRAM after WDDM adjustment, active tier, and disk usage:
 
 ```bash
 # Live hardware probe, engine health, and active tier
@@ -341,18 +348,24 @@ curl -s http://127.0.0.1:8420/api/v1/system/tiers | python -m json.tool
 
 # Local model cache disk breakdown
 curl -s http://127.0.0.1:8420/api/v1/models/disk-usage | python -m json.tool
+
+# Reclaim unused non-Starter-Pack model weights (dry_run preview)
+curl -X POST http://127.0.0.1:8420/api/v1/models/cleanup-unused \
+  -H "Content-Type: application/json" \
+  -d '{"dry_run": true}'
 ```
 
 ### CUDA GPU Verification Runners
 
-RigSlate ships standalone verification runners under `tests/gpu_smoke/` for validating local or cloud NVIDIA CUDA GPUs (8-24 GB RTX cards, L4, A100, H100, G4). All runners refuse silent CPU fallback and exit with code `2` when no active CUDA GPU is detected:
+RigSlate ships standalone verification runners under `tests/gpu_smoke/` for validating NVIDIA CUDA GPUs (8-24 GB RTX cards, L4, A100, H100). All runners refuse silent CPU fallback and exit with code `2` when no active CUDA GPU is detected:
 
 | Runner Module | Verification Scope | Requires Live ComfyUI |
 | :--- | :--- | :--- |
-| `tests.gpu_smoke.gpu_smoke_runner` | Hardware profiling, WDDM fixtures, 4-tier compiler (Wan 2.2 Dual-Expert MoE, LTX-2.3 2-Stage HD + Camera Controls LoRA, SeedVR2 1080p/2K, 5-mode styles + RealVisXL V5.0, MMAudio), registry/download safety, `latent_upscale_models` path config, CUDA OOM guard, 10-job swap stress, `-18 LUFS` timeline export (`<= 40 ms` A/V), advanced camera + post-render checks, and optional live ComfyUI `/object_info` (including v3 `COMBO` parsing) + `/free` check | Optional (`--comfyui-url`) |
+| `tests.gpu_smoke.gpu_smoke_runner` | Hardware profiling, WDDM fixtures, 4-tier compiler (Wan 2.2 Dual-Expert MoE, FLF2V, S2V, LTX-2.3 2-Stage HD + Camera Controls LoRA, SeedVR2 1080p/2K, ACE-Step 1.5, Practical-RIFE v4.26, 5-mode styles + RealVisXL V5.0, MMAudio), 73-model registry/download safety, CUDA OOM guard, 10-job swap stress, `-18 LUFS` timeline export (`<= 40 ms` A/V), and optional live ComfyUI `/object_info` + `/free` check | Optional (`--comfyui-url`) |
 | `tests.gpu_smoke.real_cinema_e2e_runner` | Live two-stage start-frame + camera-controlled Wan I2V render with keyframe motion verification and `+faststart` H.264 validation | Yes |
 | `tests.gpu_smoke.c3_audio_chaining_e2e_runner` | Live Wan + MMAudio Foley handoff, last-frame shot chaining (`extend`), crossfade reel export, and LTX-2.3 native joint AV rendering | Yes |
-| `tests.gpu_smoke.c4_realism_multistyle_e2e_runner` | Live end-to-end validation of `RealVisXL V5.0` live-action start frames (`start_live`), Wan 2.2 Dual-Expert MoE 720p + 24 fps MMAudio Foley (`wan22_live`), LTX-2.3 2-Stage HD `1280x704` native joint AV (`ltx23_live`), `anime_2d` multi-style synthesis (`anime`), and `-18 LUFS` loudness-normalized 150 ms crossfade reel export with `<= 40 ms` A/V delta (`reel`) | Yes |
+| `tests.gpu_smoke.c4_realism_multistyle_e2e_runner` | Live end-to-end validation of `RealVisXL V5.0` live-action start frames, Wan 2.2 Dual-Expert MoE 720p + 24 fps MMAudio Foley, LTX-2.3 2-Stage HD `1280x704` native joint AV, `anime_2d` multi-style synthesis, and `-18 LUFS` loudness-normalized 150 ms crossfade reel export | Yes |
+| `tests.gpu_smoke.v02_film_upscale_e2e_runner` | Live multi-shot Prompt-to-Film Director + SeedVR2 1080p/2K temporal upscaling + LTX-2.3 Camera Controls LoRA end-to-end verification | Yes |
 
 Example invocations:
 
@@ -367,13 +380,6 @@ python -m tests.gpu_smoke.real_cinema_e2e_runner \
   --cache-dir /path/to/cache \
   --comfyui-url http://127.0.0.1:8188
 
-# Audio synthesis + shot-chaining E2E runner
-python -m tests.gpu_smoke.c3_audio_chaining_e2e_runner \
-  --comfyui-url http://127.0.0.1:8188 \
-  --cache-dir /path/to/cache \
-  --out-dir /path/to/cache/demos_c3 \
-  --only all
-
 # Dual-Expert MoE, LTX-2.3 2-Stage HD, RealVisXL realism & multi-style E2E runner
 python -m tests.gpu_smoke.c4_realism_multistyle_e2e_runner \
   --comfyui-url http://127.0.0.1:8188 \
@@ -382,4 +388,4 @@ python -m tests.gpu_smoke.c4_realism_multistyle_e2e_runner \
   --only all
 ```
 
-Pass `--only start_live|wan22_live|ltx23_live|anime|reel|all` to `c4_realism_multistyle_e2e_runner` to run individual stages, or pass `--help` to any runner module to inspect available cache, output directory, timeout, and stage-selection options.
+Pass `--help` to any runner module to inspect available cache, output directory, timeout, and stage-selection options.

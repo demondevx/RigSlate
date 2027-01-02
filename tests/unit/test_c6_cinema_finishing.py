@@ -294,7 +294,7 @@ def test_rife_template_manifest_and_model_registry_registration(repo_root: Path)
     )
     assert exec_nodes["1"]["inputs"]["video"] == "input_clip.mp4"
     assert exec_nodes["2"]["inputs"]["model_name"] == RIFE_MODEL_FILENAME
-    assert exec_nodes["3"]["inputs"]["model"] == ["2", 0]
+    assert exec_nodes["3"]["inputs"]["interp_model"] == ["2", 0]
     assert exec_nodes["3"]["inputs"]["images"] == ["1", 0]
     assert exec_nodes["3"]["inputs"]["multiplier"] == 2
     assert exec_nodes["4"]["inputs"]["images"] == ["3", 0]
@@ -364,7 +364,7 @@ def test_compile_rife_interpolation_multipliers_and_node_pins(
     assert graph["2"]["class_type"] == "FrameInterpolationModelLoader"
     assert graph["2"]["inputs"]["model_name"] == RIFE_MODEL_FILENAME
     assert graph["3"]["class_type"] == "FrameInterpolate"
-    assert graph["3"]["inputs"]["model"] == ["2", 0]
+    assert graph["3"]["inputs"]["interp_model"] == ["2", 0]
     assert graph["3"]["inputs"]["images"] == ["1", 0]
     assert graph["3"]["inputs"]["multiplier"] == expected_multiplier
     assert graph["4"]["class_type"] == "VHS_VideoCombine"

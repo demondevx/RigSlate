@@ -93,9 +93,9 @@ def _create_synthetic_release_repo(base_dir: Path, *, include_web_dist: bool = T
         # Deliberately tracked hygiene-excluded artifacts to prove strict filtering.
         "Documentation/internal_spec.md": "Internal design spec\n",
         "Documentation/nested/notes.txt": "Internal notes\n",
-        ".praxloop.json": '{"project_token": "secret"}\n',
-        ".praxloop/confighistory/old.json": '{"legacy": true}\n',
-        ".praxloop-old.json": '{"legacy": true}\n',
+        ".local-state.json": '{"token": "secret"}\n',
+        ".scratch/confighistory/old.json": '{"legacy": true}\n',
+        ".rigslate/cache.json": '{"local": true}\n',
         ".env": "SECRET_KEY=do_not_ship\n",
         ".env.local": "LOCAL_TOKEN=do_not_ship\n",
         "rigslate.db": "sqlite-bytes",
@@ -814,9 +814,10 @@ def test_build_release_bundle_creates_clean_deterministic_zip_with_web_dist(
             rel_segments = [seg.lower() for seg in member.split("/")[1:] if seg]
             assert "documentation" not in rel_segments, f"Documentation leaked into ZIP: {member}"
             assert ".git" not in rel_segments, f".git leaked into ZIP: {member}"
-            assert not any(seg.startswith(".praxloop") for seg in rel_segments), (
-                f".praxloop artifact leaked into ZIP: {member}"
-            )
+            assert not any(
+                seg.startswith(".") and seg not in {".gitignore", ".gitattributes", ".github"}
+                for seg in rel_segments
+            ), f"Hidden dotfile/dotdir leaked into ZIP: {member}"
             assert not any(seg.startswith(".env") for seg in rel_segments), (
                 f".env artifact leaked into ZIP: {member}"
             )
