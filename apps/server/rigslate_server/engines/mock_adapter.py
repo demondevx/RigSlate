@@ -52,6 +52,9 @@ MMAUDIO_PEAK_VRAM_MB = 3072
 SEEDVR2_STEPS = 2
 SEEDVR2_PEAK_VRAM_MB = 4096
 _SEEDVR2_NODE_TYPES: frozenset[str] = frozenset({"SeedVR2Conditioning", "SeedVR2Preprocess"})
+RIFE_STEPS = 2
+RIFE_PEAK_VRAM_MB = 2048
+_RIFE_NODE_TYPES: frozenset[str] = frozenset({"FrameInterpolate", "FrameInterpolationModelLoader"})
 MAX_CHARACTER_INSETS = 4
 VALID_INTERPOLATION_FPS = frozenset({0, 24, 48, 60})
 _AMBIENT_CHORD_ROOTS_HZ: tuple[float, ...] = (110.0, 130.81, 146.83, 164.81)
@@ -208,6 +211,16 @@ class _SeedVR2Meta:
     fps: int
     video_filename: str | None
     seed: int
+    simulate_oom: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _RifeMeta:
+    frame_rate: float
+    multiplier: int
+    video_filename: str | None
+    width: int | None
+    height: int | None
     simulate_oom: bool
 
 
@@ -542,6 +555,104 @@ def _is_seedvr2_graph(graph: dict[str, Any], meta: dict[str, Any]) -> bool:
         if node.get("class_type") in _SEEDVR2_NODE_TYPES:
             return True
     return False
+
+
+def _is_rife_graph(graph: dict[str, Any], meta: dict[str, Any]) -> bool:
+    if meta.get("kind") == "rife_interpolation" or meta.get("job_kind") == "rife_interpolation":
+        return True
+    for key, node in graph.items():
+        if str(key).startswith("_") or not isinstance(node, dict):
+            continue
+        if node.get("class_type") in _RIFE_NODE_TYPES:
+            return True
+    return False
+
+
+def _extract_rife_meta(graph: dict[str, Any], meta: dict[str, Any]) -> _RifeMeta:
+    combine_inputs: dict[str, Any] = {}
+    node_4 = graph.get("4")
+    if (
+        isinstance(node_4, dict)
+        and node_4.get("class_type") == "VHS_VideoCombine"
+        and isinstance(node_4.get("inputs"), dict)
+    ):
+        combine_inputs = node_4["inputs"]
+    else:
+        for key, node in graph.items():
+            if str(key).startswith("_") or not isinstance(node, dict):
+                continue
+            if node.get("class_type") == "VHS_VideoCombine" and isinstance(
+                node.get("inputs"), dict
+            ):
+                combine_inputs = node["inputs"]
+                break
+
+    interp_inputs: dict[str, Any] = {}
+    node_3 = graph.get("3")
+    if (
+        isinstance(node_3, dict)
+        and node_3.get("class_type") == "FrameInterpolate"
+        and isinstance(node_3.get("inputs"), dict)
+    ):
+        interp_inputs = node_3["inputs"]
+    else:
+        for key, node in graph.items():
+            if str(key).startswith("_") or not isinstance(node, dict):
+                continue
+            if node.get("class_type") == "FrameInterpolate" and isinstance(
+                node.get("inputs"), dict
+            ):
+                interp_inputs = node["inputs"]
+                break
+
+    raw_rate = combine_inputs.get("frame_rate")
+    if raw_rate is None:
+        raw_rate = meta.get("output_fps")
+    if raw_rate is None:
+        raw_rate = meta.get("target_fps")
+    parsed_rate = _to_finite_float(raw_rate)
+    frame_rate = (
+        round(_clamp(parsed_rate, 1.0, 240.0), 3) if parsed_rate and parsed_rate > 0 else 32.0
+    )
+
+    raw_mult = interp_inputs.get("multiplier")
+    if raw_mult is None:
+        raw_mult = meta.get("multiplier")
+    multiplier = max(2, min(4, _parse_int(raw_mult, 2)))
+
+    raw_video: str | None = None
+    node_1 = graph.get("1")
+    if isinstance(node_1, dict) and isinstance(node_1.get("inputs"), dict):
+        candidate = node_1["inputs"].get("video")
+        if isinstance(candidate, str) and candidate.strip():
+            raw_video = candidate.strip()
+    if raw_video is None:
+        raw_video = _find_source_video_ref(graph, meta)
+
+    raw_width = meta.get("width")
+    raw_height = meta.get("height")
+    width: int | None = None
+    height: int | None = None
+    if (
+        isinstance(raw_width, int)
+        and not isinstance(raw_width, bool)
+        and raw_width > 0
+        and isinstance(raw_height, int)
+        and not isinstance(raw_height, bool)
+        and raw_height > 0
+    ):
+        width = _clamp_even_dimension(raw_width, 1280)
+        height = _clamp_even_dimension(raw_height, 720)
+
+    simulate_oom = bool(meta.get("simulate_oom", False))
+    return _RifeMeta(
+        frame_rate=frame_rate,
+        multiplier=multiplier,
+        video_filename=raw_video,
+        width=width,
+        height=height,
+        simulate_oom=simulate_oom,
+    )
 
 
 def _extract_seedvr2_meta(graph: dict[str, Any], meta: dict[str, Any]) -> _SeedVR2Meta:
@@ -2922,6 +3033,237 @@ class MockEngineAdapter:
             peak_vram_mb=SEEDVR2_PEAK_VRAM_MB,
         )
 
+    async def _synthesize_rife_mp4(
+        self,
+        prompt_id: str,
+        meta: _RifeMeta,
+        cancel_event: asyncio.Event,
+    ) -> Path | None:
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin is None:
+            raise EngineUnavailableError(
+                "FFmpeg binary is required for mock RIFE interpolation but was not found on PATH.",
+                error_code="FFMPEG_MISSING",
+                primary_action="Install FFmpeg",
+            )
+
+        await asyncio.to_thread(_ensure_dir, self._outputs_dir)
+        output_path = self._outputs_dir / f"rife_{prompt_id}.mp4"
+        tmp_path = self._outputs_dir / f".rife_{prompt_id}.{uuid.uuid4().hex}.tmp.mp4"
+        input_video_path = await self._resolve_media_file(meta.video_filename)
+        fps_arg = (
+            str(int(meta.frame_rate))
+            if float(meta.frame_rate).is_integer()
+            else f"{meta.frame_rate:.3f}"
+        )
+
+        encoded = False
+        if input_video_path is not None:
+            # Output video-only (-an) matching real ComfyUI RIFE so worker audio remux runs.
+            interp_args: list[str] = [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(input_video_path),
+                "-map",
+                "0:v:0",
+                "-an",
+                "-vf",
+                f"fps={fps_arg},setsar=1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "21",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+                str(tmp_path),
+            ]
+            returncode, stderr_text = await self._run_ffmpeg(prompt_id, interp_args, cancel_event)
+            if cancel_event.is_set():
+                await asyncio.to_thread(_unlink_if_exists, tmp_path)
+                return None
+            if returncode == 0:
+                encoded = True
+            else:
+                logger.warning(
+                    "Falling back to synthetic RIFE test video after input interpolation failed",
+                    extra={
+                        "prompt_id": prompt_id,
+                        "path": str(input_video_path),
+                        "stderr": stderr_text,
+                    },
+                )
+                await asyncio.to_thread(_unlink_if_exists, tmp_path)
+
+        if not encoded:
+            fallback_w = meta.width if meta.width is not None else 1280
+            fallback_h = meta.height if meta.height is not None else 720
+            synth_args: list[str] = [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"testsrc2=size={fallback_w}x{fallback_h}:rate={fps_arg}",
+                "-t",
+                f"{DEFAULT_DURATION_SEC:.3f}",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "21",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-f",
+                "mp4",
+                str(tmp_path),
+            ]
+            returncode, stderr_text = await self._run_ffmpeg(prompt_id, synth_args, cancel_event)
+            if cancel_event.is_set():
+                await asyncio.to_thread(_unlink_if_exists, tmp_path)
+                return None
+            if returncode != 0:
+                await asyncio.to_thread(_unlink_if_exists, tmp_path)
+                raise RuntimeError(
+                    f"FFmpeg RIFE synthesis failed (exit {returncode}): {stderr_text}"
+                )
+
+        await asyncio.to_thread(_replace_file, tmp_path, output_path)
+        return output_path
+
+    async def _stream_rife_events(
+        self,
+        prompt_id: str,
+        graph: dict[str, Any],
+        meta_dict: dict[str, Any],
+        cancel_event: asyncio.Event,
+    ) -> AsyncIterator[EngineEvent]:
+        meta = _extract_rife_meta(graph, meta_dict)
+        total_steps = RIFE_STEPS
+        oom_step = min(2, total_steps)
+
+        yield EngineEvent(
+            kind="stage",
+            stage="interpolating_rife",
+            step=0,
+            total_steps=total_steps,
+        )
+
+        for step in range(1, total_steps + 1):
+            if cancel_event.is_set():
+                yield EngineEvent(
+                    kind="error",
+                    stage="interpolating_rife",
+                    step=step - 1,
+                    total_steps=total_steps,
+                    error_code="CANCELLED",
+                    error_message="RIFE frame interpolation interrupted by user.",
+                )
+                return
+
+            if meta.simulate_oom and step == oom_step:
+                yield EngineEvent(
+                    kind="error",
+                    stage="interpolating_rife",
+                    step=step,
+                    total_steps=total_steps,
+                    error_code="CUDA_OOM",
+                    error_message="CUDA out of memory during RIFE frame interpolation.",
+                )
+                return
+
+            if await _wait_step_or_cancel(cancel_event, self.step_delay_sec):
+                yield EngineEvent(
+                    kind="error",
+                    stage="interpolating_rife",
+                    step=step - 1,
+                    total_steps=total_steps,
+                    error_code="CANCELLED",
+                    error_message="RIFE frame interpolation interrupted by user.",
+                )
+                return
+
+            yield EngineEvent(
+                kind="progress",
+                stage="interpolating_rife",
+                step=step,
+                total_steps=total_steps,
+            )
+
+        if cancel_event.is_set():
+            yield EngineEvent(
+                kind="error",
+                stage="interpolating_rife",
+                step=total_steps,
+                total_steps=total_steps,
+                error_code="CANCELLED",
+                error_message="RIFE frame interpolation interrupted by user.",
+            )
+            return
+
+        try:
+            mp4_path = await self._synthesize_rife_mp4(prompt_id, meta, cancel_event)
+        except EngineUnavailableError as exc:
+            yield EngineEvent(
+                kind="error",
+                stage="interpolating_rife",
+                step=total_steps,
+                total_steps=total_steps,
+                error_code=exc.error_code,
+                error_message=exc.message,
+            )
+            return
+        except RuntimeError as exc:
+            yield EngineEvent(
+                kind="error",
+                stage="interpolating_rife",
+                step=total_steps,
+                total_steps=total_steps,
+                error_code="INTERPOLATION_FAILED",
+                error_message=str(exc),
+            )
+            return
+
+        if mp4_path is None or cancel_event.is_set():
+            yield EngineEvent(
+                kind="error",
+                stage="interpolating_rife",
+                step=total_steps,
+                total_steps=total_steps,
+                error_code="CANCELLED",
+                error_message="RIFE frame interpolation interrupted by user.",
+            )
+            return
+
+        yield EngineEvent(
+            kind="completed",
+            stage="completed",
+            step=total_steps,
+            total_steps=total_steps,
+            output_ref=OutputRef(
+                filename=mp4_path.name,
+                kind="output",
+                local_path=str(mp4_path),
+            ),
+            peak_vram_mb=RIFE_PEAK_VRAM_MB,
+        )
+
     async def stream_events(self, prompt_id: str) -> AsyncIterator[EngineEvent]:
         graph = self.submitted_graphs.get(prompt_id)
         if graph is None:
@@ -2953,6 +3295,16 @@ class MockEngineAdapter:
 
             if _is_seedvr2_graph(graph, meta_dict):
                 async for event in self._stream_seedvr2_events(
+                    prompt_id,
+                    graph,
+                    meta_dict,
+                    cancel_event,
+                ):
+                    yield event
+                return
+
+            if _is_rife_graph(graph, meta_dict):
+                async for event in self._stream_rife_events(
                     prompt_id,
                     graph,
                     meta_dict,

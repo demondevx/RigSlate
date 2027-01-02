@@ -181,9 +181,9 @@ const INTERPOLATE_FPS_OPTIONS: ReadonlyArray<{
   label: string;
 }> = [
   { value: 0, label: "Off (Native FPS)" },
-  { value: 24, label: "24 fps (Cinema)" },
-  { value: 48, label: "48 fps (Smooth)" },
-  { value: 60, label: "60 fps (High Motion)" },
+  { value: 24, label: "24 fps Cinema (RIFE v4.26)" },
+  { value: 48, label: "48 fps HFR (RIFE v4.26)" },
+  { value: 60, label: "60 fps Smooth (RIFE v4.26)" },
 ];
 
 const SPEED_CURVE_OPTIONS: ReadonlyArray<{ value: SpeedCurve; label: string }> = [
@@ -559,6 +559,7 @@ export function ShotInspector({
   const seedInputId = `${baseId}-seed`;
   const upscale2xId = `${baseId}-upscale-2x`;
   const interpolateFpsId = `${baseId}-interpolate-fps`;
+  const interpolateFpsHelperId = `${baseId}-interpolate-fps-helper`;
 
   const sourceVideoInputRef = useRef<HTMLInputElement | null>(null);
   const voAbortRef = useRef<AbortController | null>(null);
@@ -2204,15 +2205,21 @@ export function ShotInspector({
           </label>
 
           <div className="space-y-1.5">
-            <label
-              htmlFor={interpolateFpsId}
-              className="block text-xs text-[#D8DDE7]"
-            >
-              RIFE Frame Interpolation
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={interpolateFpsId}
+                className="block text-xs text-[#D8DDE7]"
+              >
+                Frame Interpolation
+              </label>
+              <span className="font-mono-tabular shrink-0 rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-[#A6AEBD]">
+                Practical-RIFE v4.26
+              </span>
+            </div>
             <select
               id={interpolateFpsId}
               aria-label="Frame Interpolation"
+              aria-describedby={interpolateFpsHelperId}
               value={String(params.interpolate_fps)}
               disabled={controlsDisabled}
               onChange={handleInterpolateFpsChange}
@@ -2228,6 +2235,14 @@ export function ShotInspector({
                 </option>
               ))}
             </select>
+            <p
+              id={interpolateFpsHelperId}
+              data-testid="inspector-rife-helper"
+              className="text-[11px] leading-snug text-[#9CA3B2]"
+            >
+              Practical-RIFE v4.26 runs as a VRAM-flushed post-pass while
+              preserving synchronized audio.
+            </p>
           </div>
         </section>
       </div>

@@ -10,16 +10,19 @@ import {
   Download,
   ExternalLink,
   Film,
+  Frame,
   Image as ImageIcon,
   Layers,
   Mic,
   Music,
+  Palette,
   Play,
   RotateCcw,
   Scissors,
   SlidersHorizontal,
   Sparkles,
   Subtitles,
+  Type,
   Upload,
   Volume2,
   VolumeX,
@@ -48,19 +51,25 @@ import {
   batchRenderProject,
   exportTimelineReel,
   getProjectTimeline,
+  listLutPresets,
   reorderProjectShots,
 } from "../../api/studioFeaturesClient";
 import type {
   ApiErrorPayload,
   Asset,
   AudioCrossfadeMs,
+  DeliveryAspect,
+  FramingMode,
   HardwareTierId,
+  LutPreset,
+  LutPresetInfo,
   Shot,
   Take,
   TimelineClipInput,
   TimelineExportRequest,
   TimelineExportResponse,
   TimelineShotSummary,
+  VideoTransitionType,
   VoiceProfile,
 } from "../../types/api";
 import { Button } from "../ui/Button";
@@ -153,6 +162,100 @@ const TARGET_LUFS_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
   { value: -18, label: "-18 LUFS (Cinema / Broadcast)" },
 ];
 
+const DEFAULT_TRANSITION_MS = 400;
+
+const DEFAULT_LUT_PRESETS: readonly LutPresetInfo[] = [
+  {
+    id: "none",
+    name: "None (Original)",
+    description: "Preserve original render color without a 3D LUT grade.",
+    available: true,
+  },
+  {
+    id: "kodak_2383",
+    name: "Kodak 2383 Print",
+    description: "Warm print highlights and cinema shadow density modeled on 2383 stock.",
+    available: true,
+  },
+  {
+    id: "teal_orange",
+    name: "Teal & Orange",
+    description: "Cool shadow separation paired with warm skin tones and practical highlights.",
+    available: true,
+  },
+  {
+    id: "dark_fantasy_cold",
+    name: "Dark Fantasy Cold",
+    description: "Slate-blue midtones and desaturated moody shadows for atmospheric scenes.",
+    available: true,
+  },
+  {
+    id: "anime_vivid",
+    name: "Anime Vivid",
+    description: "Clean color separation and saturation tuned for stylized 2D animation.",
+    available: true,
+  },
+  {
+    id: "cinema_noir",
+    name: "Cinema Noir",
+    description: "High-contrast monochrome film print grade with smooth highlight rolloff.",
+    available: true,
+  },
+];
+
+const LUT_LABEL_BY_ID: Record<LutPreset, string> = {
+  none: "None (Original)",
+  kodak_2383: "Kodak 2383 Print",
+  teal_orange: "Teal & Orange",
+  dark_fantasy_cold: "Dark Fantasy Cold",
+  anime_vivid: "Anime Vivid",
+  cinema_noir: "Cinema Noir",
+};
+
+const TRANSITION_OPTIONS: ReadonlyArray<{
+  value: VideoTransitionType;
+  label: string;
+}> = [
+  { value: "cut", label: "Hard Cut" },
+  { value: "dissolve", label: "Cross Dissolve" },
+  { value: "dip_to_black", label: "Dip to Black" },
+  { value: "whip", label: "Whip Pan" },
+];
+
+const TRANSITION_LABEL_BY_TYPE: Record<VideoTransitionType, string> = {
+  cut: "Hard Cut",
+  dissolve: "Cross Dissolve",
+  dip_to_black: "Dip to Black",
+  whip: "Whip Pan",
+};
+
+const TRANSITION_DURATION_OPTIONS: ReadonlyArray<{
+  value: number;
+  label: string;
+}> = [
+  { value: 250, label: "250 ms" },
+  { value: 400, label: "400 ms" },
+  { value: 600, label: "600 ms" },
+];
+
+const DELIVERY_ASPECT_OPTIONS: ReadonlyArray<{
+  value: DeliveryAspect;
+  label: string;
+}> = [
+  { value: "source", label: "Source" },
+  { value: "16:9", label: "16:9" },
+  { value: "2.39:1", label: "2.39:1 Scope" },
+  { value: "9:16", label: "9:16 Reels" },
+];
+
+const FRAMING_MODE_OPTIONS: ReadonlyArray<{
+  value: FramingMode;
+  label: string;
+}> = [
+  { value: "cover", label: "Fill Frame" },
+  { value: "contain", label: "Letterbox" },
+];
+
 const TIER_SHORT_LABELS: Record<HardwareTierId, string> = {
   tier_low_8g: "Low 8 GB",
   tier_mid_12g: "Mid 12 GB",
@@ -184,6 +287,18 @@ function isAudioCrossfadeMs(
   value: number | undefined | null,
 ): value is AudioCrossfadeMs {
   return value === 0 || value === 150 || value === 300;
+}
+
+function isLutPreset(value: string): value is LutPreset {
+  return value in LUT_LABEL_BY_ID;
+}
+
+function isVideoTransitionType(value: string): value is VideoTransitionType {
+  return value in TRANSITION_LABEL_BY_TYPE;
+}
+
+function isTransitionDurationMs(value: number): boolean {
+  return value === 250 || value === 400 || value === 600;
 }
 
 function takeHasRealAudio(take: Take | null): boolean {
@@ -412,6 +527,33 @@ function buildExportResponsePreview(
   if (result.subtitles_burned === true || Boolean(result.srt_url)) {
     metaBadges.push("Subtitles");
   }
+  if (result.lut_preset && result.lut_preset !== "none") {
+    metaBadges.push(`LUT: ${LUT_LABEL_BY_ID[result.lut_preset]}`);
+  }
+  if (result.transition_type && result.transition_type !== "cut") {
+    const msSuffix =
+      typeof result.transition_ms === "number" && result.transition_ms > 0
+        ? ` ${result.transition_ms}ms`
+        : "";
+    metaBadges.push(
+      `${TRANSITION_LABEL_BY_TYPE[result.transition_type]}${msSuffix}`,
+    );
+  }
+  if (result.delivery_aspect && result.delivery_aspect !== "source") {
+    const fitSuffix =
+      result.framing_mode === "contain"
+        ? " Letterbox"
+        : result.framing_mode === "cover"
+          ? " Fill"
+          : "";
+    metaBadges.push(`${result.delivery_aspect}${fitSuffix}`);
+  }
+  if (result.has_opening_title === true) {
+    metaBadges.push("Opening Title");
+  }
+  if (result.has_end_credits === true) {
+    metaBadges.push("End Credits");
+  }
   return {
     id: `export:${result.asset.id}`,
     kind: "export",
@@ -563,6 +705,13 @@ export function RoughCutTimeline({
   const targetLufsSelectId = `${baseId}-target-lufs-select`;
   const burnSubtitlesCheckboxId = `${baseId}-burn-subtitles`;
   const subtitleSrtId = `${baseId}-subtitle-srt`;
+  const cinemaFinishingBodyId = `${baseId}-cinema-finishing-body`;
+  const lutSelectId = `${baseId}-lut-select`;
+  const transitionSelectId = `${baseId}-transition-select`;
+  const transitionMsSelectId = `${baseId}-transition-ms-select`;
+  const openingTitleId = `${baseId}-opening-title`;
+  const openingSubtitleId = `${baseId}-opening-subtitle`;
+  const endCreditsId = `${baseId}-end-credits`;
 
   const [overridesByShotId, setOverridesByShotId] = useState<
     Record<string, ShotTimelineOverride>
@@ -593,6 +742,20 @@ export function RoughCutTimeline({
   const [targetLufsTouched, setTargetLufsTouched] = useState<boolean>(false);
   const [burnSubtitles, setBurnSubtitles] = useState<boolean>(false);
   const [subtitleSrt, setSubtitleSrt] = useState<string>("");
+  const [cinemaFinishingExpanded, setCinemaFinishingExpanded] =
+    useState<boolean>(true);
+  const [lutPreset, setLutPreset] = useState<LutPreset>("none");
+  const [transitionType, setTransitionType] =
+    useState<VideoTransitionType>("cut");
+  const [transitionMs, setTransitionMs] = useState<number>(
+    DEFAULT_TRANSITION_MS,
+  );
+  const [deliveryAspect, setDeliveryAspect] =
+    useState<DeliveryAspect>("source");
+  const [framingMode, setFramingMode] = useState<FramingMode>("cover");
+  const [openingTitle, setOpeningTitle] = useState<string>("");
+  const [openingSubtitle, setOpeningSubtitle] = useState<string>("");
+  const [endCredits, setEndCredits] = useState<string>("");
   const [localAudioAssets, setLocalAudioAssets] = useState<Asset[]>([]);
   const [voiceoverFeedback, setVoiceoverFeedback] = useState<string | null>(
     null,
@@ -632,6 +795,15 @@ export function RoughCutTimeline({
     setTargetLufsTouched(false);
     setBurnSubtitles(false);
     setSubtitleSrt("");
+    setCinemaFinishingExpanded(true);
+    setLutPreset("none");
+    setTransitionType("cut");
+    setTransitionMs(DEFAULT_TRANSITION_MS);
+    setDeliveryAspect("source");
+    setFramingMode("cover");
+    setOpeningTitle("");
+    setOpeningSubtitle("");
+    setEndCredits("");
     setLocalAudioAssets([]);
     setVoiceoverFeedback(null);
     setMusicFeedback(null);
@@ -671,6 +843,41 @@ export function RoughCutTimeline({
     staleTime: 60_000,
     retry: false,
   });
+
+  const lutsQuery = useQuery({
+    queryKey: ["timeline", "luts"],
+    queryFn: async ({ signal }) => {
+      try {
+        const result = await listLutPresets(signal);
+        return result.length > 0 ? result : [...DEFAULT_LUT_PRESETS];
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") {
+          throw error;
+        }
+        return [...DEFAULT_LUT_PRESETS];
+      }
+    },
+    enabled: Boolean(projectId),
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const lutInfoById = useMemo<Record<LutPreset, LutPresetInfo>>(() => {
+    const map = {} as Record<LutPreset, LutPresetInfo>;
+    for (const preset of DEFAULT_LUT_PRESETS) {
+      map[preset.id] = preset;
+    }
+    for (const fetched of lutsQuery.data ?? []) {
+      map[fetched.id] = {
+        ...map[fetched.id],
+        ...fetched,
+        name: LUT_LABEL_BY_ID[fetched.id],
+      };
+    }
+    return map;
+  }, [lutsQuery.data]);
+
+  const activeLutInfo = lutInfoById[lutPreset];
 
   const timeline = timelineQuery.data ?? null;
 
@@ -1197,6 +1404,30 @@ export function RoughCutTimeline({
       payload.burn_subtitles = burnSubtitles;
     }
 
+    if (lutPreset !== "none") {
+      payload.lut_preset = lutPreset;
+    }
+    if (transitionType !== "cut") {
+      payload.transition_type = transitionType;
+      payload.transition_ms = transitionMs;
+    }
+    if (deliveryAspect !== "source") {
+      payload.delivery_aspect = deliveryAspect;
+      payload.framing_mode = framingMode;
+    }
+    const trimmedOpeningTitle = openingTitle.trim();
+    const trimmedOpeningSubtitle = openingSubtitle.trim();
+    const trimmedEndCredits = endCredits.trim();
+    if (trimmedOpeningTitle.length > 0) {
+      payload.opening_title = trimmedOpeningTitle;
+    }
+    if (trimmedOpeningSubtitle.length > 0) {
+      payload.opening_subtitle = trimmedOpeningSubtitle;
+    }
+    if (trimmedEndCredits.length > 0) {
+      payload.end_credits = trimmedEndCredits;
+    }
+
     exportMutation.mutate({
       targetProjectId: projectId,
       payload,
@@ -1219,6 +1450,14 @@ export function RoughCutTimeline({
     targetLufsTouched,
     subtitleSrt,
     burnSubtitles,
+    lutPreset,
+    transitionType,
+    transitionMs,
+    deliveryAspect,
+    framingMode,
+    openingTitle,
+    openingSubtitle,
+    endCredits,
     exportMutation,
   ]);
 
@@ -2256,6 +2495,364 @@ export function RoughCutTimeline({
             )}
           </div>
 
+          {/* CINEMA FINISHING PANEL */}
+          <div
+            data-testid="timeline-cinema-finishing-panel"
+            className="mt-3 overflow-hidden rounded-xl border border-white/[0.07] bg-[#0B0C10]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-[#111318]/90 px-3.5 py-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Palette
+                  className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]"
+                  aria-hidden="true"
+                />
+                <h2 className="text-xs font-semibold tracking-[0.01em] text-[#ECEEF2]">
+                  Cinema Finishing
+                </h2>
+                {lutPreset !== "none" && (
+                  <span className="inline-flex items-center rounded-md border border-[#E05A2B]/35 bg-[#E05A2B]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#F5B197]">
+                    {LUT_LABEL_BY_ID[lutPreset]}
+                  </span>
+                )}
+                {transitionType !== "cut" && (
+                  <span className="font-mono-tabular inline-flex items-center rounded-md border border-white/[0.14] bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-[#D5DAE5]">
+                    {`${TRANSITION_LABEL_BY_TYPE[transitionType]} ${transitionMs}ms`}
+                  </span>
+                )}
+                {deliveryAspect !== "source" && (
+                  <span className="font-mono-tabular inline-flex items-center rounded-md border border-white/[0.14] bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-[#D5DAE5]">
+                    {`${deliveryAspect} ${framingMode === "contain" ? "Letterbox" : "Fill"}`}
+                  </span>
+                )}
+                {(openingTitle.trim().length > 0 ||
+                  endCredits.trim().length > 0) && (
+                  <span className="inline-flex items-center rounded-md border border-[#3FB97C]/30 bg-[#3FB97C]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#A7E6C4]">
+                    Titles
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-testid="timeline-cinema-finishing-toggle"
+                aria-expanded={cinemaFinishingExpanded}
+                aria-controls={cinemaFinishingBodyId}
+                aria-label={
+                  cinemaFinishingExpanded
+                    ? "Collapse Cinema Finishing panel"
+                    : "Expand Cinema Finishing panel"
+                }
+                onClick={() => setCinemaFinishingExpanded((open) => !open)}
+                className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium text-[#9AA0AE] transition-colors hover:bg-white/[0.05] hover:text-[#ECEEF2] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] sm:min-h-[30px] sm:min-w-[30px]"
+              >
+                <span className="hidden sm:inline">
+                  {cinemaFinishingExpanded ? "Hide" : "Show"}
+                </span>
+                {cinemaFinishingExpanded ? (
+                  <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+
+            {cinemaFinishingExpanded && (
+              <div
+                id={cinemaFinishingBodyId}
+                className="grid grid-cols-1 gap-3.5 p-3.5 lg:grid-cols-3"
+              >
+                {/* FINISHING 1: FILM LOOK (3D LUT) & CUT TRANSITIONS */}
+                <div className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#111318] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Palette
+                        className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]"
+                        aria-hidden="true"
+                      />
+                      <h3 className="truncate text-xs font-semibold text-[#ECEEF2]">
+                        Color &amp; Transitions
+                      </h3>
+                    </div>
+                    <span className="font-mono-tabular shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[#9CA3B2]">
+                      3D LUT / xfade
+                    </span>
+                  </div>
+
+                  <div className="min-w-0 space-y-1">
+                    <label
+                      htmlFor={lutSelectId}
+                      className="block text-[11px] font-medium text-[#9CA3B2]"
+                    >
+                      Film Look (3D LUT)
+                    </label>
+                    <select
+                      id={lutSelectId}
+                      data-testid="timeline-lut-select"
+                      aria-label="Film Look 3D LUT"
+                      value={lutPreset}
+                      onChange={(event) => {
+                        if (isLutPreset(event.target.value)) {
+                          setLutPreset(event.target.value);
+                        }
+                      }}
+                      style={{ colorScheme: "dark" }}
+                      className={NATIVE_SELECT_CLASSES}
+                    >
+                      {DEFAULT_LUT_PRESETS.map((preset) => (
+                        <option key={preset.id} value={preset.id}>
+                          {LUT_LABEL_BY_ID[preset.id]}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] leading-snug text-[#9CA3B2]">
+                      {activeLutInfo.description}
+                    </p>
+                  </div>
+
+                  <div className="min-w-0 space-y-1">
+                    <label
+                      htmlFor={transitionSelectId}
+                      className="block text-[11px] font-medium text-[#9CA3B2]"
+                    >
+                      Cut Transition
+                    </label>
+                    <select
+                      id={transitionSelectId}
+                      data-testid="timeline-transition-select"
+                      aria-label="Cut Transition"
+                      value={transitionType}
+                      onChange={(event) => {
+                        if (isVideoTransitionType(event.target.value)) {
+                          setTransitionType(event.target.value);
+                        }
+                      }}
+                      style={{ colorScheme: "dark" }}
+                      className={NATIVE_SELECT_CLASSES}
+                    >
+                      {TRANSITION_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {transitionType !== "cut" && (
+                    <div className="min-w-0 space-y-1">
+                      <label
+                        htmlFor={transitionMsSelectId}
+                        className="block text-[11px] font-medium text-[#9CA3B2]"
+                      >
+                        Transition Duration
+                      </label>
+                      <select
+                        id={transitionMsSelectId}
+                        data-testid="timeline-transition-ms-select"
+                        aria-label="Transition Duration"
+                        value={String(transitionMs)}
+                        onChange={(event) => {
+                          const parsed = Number.parseInt(
+                            event.target.value,
+                            10,
+                          );
+                          if (isTransitionDurationMs(parsed)) {
+                            setTransitionMs(parsed);
+                          }
+                        }}
+                        style={{ colorScheme: "dark" }}
+                        className={`font-mono-tabular ${NATIVE_SELECT_CLASSES}`}
+                      >
+                        {TRANSITION_DURATION_OPTIONS.map((option) => (
+                          <option
+                            key={option.value}
+                            value={String(option.value)}
+                          >
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {/* FINISHING 2: DELIVERY FRAMING */}
+                <div className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#111318] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Frame
+                        className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]"
+                        aria-hidden="true"
+                      />
+                      <h3 className="truncate text-xs font-semibold text-[#ECEEF2]">
+                        Delivery Framing
+                      </h3>
+                    </div>
+                    <span className="font-mono-tabular shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[#9CA3B2]">
+                      Aspect / Fit
+                    </span>
+                  </div>
+
+                  <div className="min-w-0 space-y-1.5">
+                    <span className="block text-[11px] font-medium text-[#9CA3B2]">
+                      Delivery Aspect
+                    </span>
+                    <div
+                      role="group"
+                      aria-label="Delivery Framing Aspect"
+                      data-testid="timeline-delivery-aspect-group"
+                      className="grid grid-cols-2 gap-1 rounded-xl border border-white/[0.06] bg-[#0B0C10] p-1"
+                    >
+                      {DELIVERY_ASPECT_OPTIONS.map((option) => {
+                        const selected = deliveryAspect === option.value;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            data-testid={`timeline-delivery-aspect-${option.value.replace(/[^a-zA-Z0-9]+/g, "_")}`}
+                            aria-pressed={selected}
+                            onClick={() => setDeliveryAspect(option.value)}
+                            className={[
+                              "font-mono-tabular min-h-[44px] sm:min-h-[34px] min-w-0 rounded-lg px-2 text-xs font-medium transition-colors",
+                              "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]",
+                              selected
+                                ? "bg-[#222631] text-[#ECEEF2] ring-1 ring-[#E05A2B]/55 shadow-sm"
+                                : "bg-transparent text-[#9CA3B2] hover:bg-white/[0.04] hover:text-[#ECEEF2]",
+                            ].join(" ")}
+                          >
+                            {option.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {deliveryAspect !== "source" ? (
+                    <div className="min-w-0 space-y-1.5">
+                      <span className="block text-[11px] font-medium text-[#9CA3B2]">
+                        Framing Fit
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Framing Fit"
+                        data-testid="timeline-framing-mode-group"
+                        className="grid grid-cols-2 gap-1 rounded-xl border border-white/[0.06] bg-[#0B0C10] p-1"
+                      >
+                        {FRAMING_MODE_OPTIONS.map((option) => {
+                          const selected = framingMode === option.value;
+                          return (
+                            <button
+                              key={option.value}
+                              type="button"
+                              data-testid={`timeline-framing-mode-${option.value}`}
+                              aria-pressed={selected}
+                              onClick={() => setFramingMode(option.value)}
+                              className={[
+                                "min-h-[44px] sm:min-h-[34px] min-w-0 rounded-lg px-2 text-xs font-medium transition-colors",
+                                "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]",
+                                selected
+                                  ? "bg-[#222631] text-[#ECEEF2] ring-1 ring-[#E05A2B]/55 shadow-sm"
+                                  : "bg-transparent text-[#9CA3B2] hover:bg-white/[0.04] hover:text-[#ECEEF2]",
+                              ].join(" ")}
+                            >
+                              {option.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] leading-snug text-[#9CA3B2]">
+                        {framingMode === "cover"
+                          ? "Center-crops edges to fill the delivery frame cleanly."
+                          : "Preserves the full source image with matte bars as needed."}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] leading-snug text-[#9CA3B2]">
+                      Exports using the project native aspect ratio without
+                      cropping or matte bars.
+                    </p>
+                  )}
+                </div>
+
+                {/* FINISHING 3: TITLES & END CREDITS */}
+                <div className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#111318] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Type
+                        className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]"
+                        aria-hidden="true"
+                      />
+                      <h3 className="truncate text-xs font-semibold text-[#ECEEF2]">
+                        Titles &amp; End Credits
+                      </h3>
+                    </div>
+                    <span className="font-mono-tabular shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[#9CA3B2]">
+                      Slate / Roll
+                    </span>
+                  </div>
+
+                  <div className="min-w-0 space-y-1">
+                    <label
+                      htmlFor={openingTitleId}
+                      className="block text-[11px] font-medium text-[#9CA3B2]"
+                    >
+                      Opening Title
+                    </label>
+                    <input
+                      id={openingTitleId}
+                      data-testid="timeline-opening-title-input"
+                      aria-label="Opening Title"
+                      type="text"
+                      value={openingTitle}
+                      onChange={(event) => setOpeningTitle(event.target.value)}
+                      placeholder="HARBOUR NOCTURNE"
+                      className={TEXT_INPUT_CLASSES}
+                    />
+                  </div>
+
+                  <div className="min-w-0 space-y-1">
+                    <label
+                      htmlFor={openingSubtitleId}
+                      className="block text-[11px] font-medium text-[#9CA3B2]"
+                    >
+                      Opening Subtitle
+                    </label>
+                    <input
+                      id={openingSubtitleId}
+                      data-testid="timeline-opening-subtitle-input"
+                      aria-label="Opening Subtitle"
+                      type="text"
+                      value={openingSubtitle}
+                      onChange={(event) =>
+                        setOpeningSubtitle(event.target.value)
+                      }
+                      placeholder="A Short Film by Studio RigSlate"
+                      className={TEXT_INPUT_CLASSES}
+                    />
+                  </div>
+
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <label
+                      htmlFor={endCreditsId}
+                      className="block text-[11px] font-medium text-[#9CA3B2]"
+                    >
+                      End Credits
+                    </label>
+                    <textarea
+                      id={endCreditsId}
+                      data-testid="timeline-end-credits-input"
+                      aria-label="End Credits"
+                      rows={2}
+                      value={endCredits}
+                      onChange={(event) => setEndCredits(event.target.value)}
+                      placeholder={"Directed by...\nSound & Score..."}
+                      className="min-h-[60px] w-full min-w-0 resize-y rounded-lg border border-white/[0.08] bg-[#0B0C10] px-3 py-2 text-xs leading-relaxed text-[#ECEEF2] placeholder:text-[#7C8496] transition-colors hover:border-white/[0.16] focus:border-[#E05A2B]/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
           {playableClipCount === 0 && resolvedShots.length > 0 && (
             <p className="mt-2.5 flex items-center gap-2 text-xs text-[#F0C05E]">
               <span
@@ -2437,7 +3034,15 @@ export function RoughCutTimeline({
                   lastExportResult.has_music === true ||
                   lastExportResult.ducking_applied === true ||
                   lastExportResult.subtitles_burned === true ||
-                  Boolean(lastExportResult.srt_url)) && (
+                  Boolean(lastExportResult.srt_url) ||
+                  (Boolean(lastExportResult.lut_preset) &&
+                    lastExportResult.lut_preset !== "none") ||
+                  (Boolean(lastExportResult.transition_type) &&
+                    lastExportResult.transition_type !== "cut") ||
+                  (Boolean(lastExportResult.delivery_aspect) &&
+                    lastExportResult.delivery_aspect !== "source") ||
+                  lastExportResult.has_opening_title === true ||
+                  lastExportResult.has_end_credits === true) && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     {lastExportResult.loudness_normalized === true && (
                       <span
@@ -2492,6 +3097,60 @@ export function RoughCutTimeline({
                         className="inline-flex items-center rounded-md border border-[#3FB97C]/35 bg-[#3FB97C]/12 px-2 py-0.5 text-[11px] font-medium leading-4 text-[#A7E6C4]"
                       >
                         Subtitles
+                      </span>
+                    )}
+                    {lastExportResult.lut_preset &&
+                      lastExportResult.lut_preset !== "none" && (
+                        <span
+                          data-testid="timeline-export-lut-badge"
+                          className="inline-flex items-center rounded-md border border-[#E05A2B]/40 bg-[#E05A2B]/15 px-2 py-0.5 text-[11px] font-medium leading-4 text-[#F5B197]"
+                        >
+                          {`LUT: ${LUT_LABEL_BY_ID[lastExportResult.lut_preset]}`}
+                        </span>
+                      )}
+                    {lastExportResult.transition_type &&
+                      lastExportResult.transition_type !== "cut" && (
+                        <span
+                          data-testid="timeline-export-transition-badge"
+                          className="font-mono-tabular inline-flex items-center rounded-md border border-white/[0.14] bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium leading-4 text-[#ECEEF2]"
+                        >
+                          {`${TRANSITION_LABEL_BY_TYPE[lastExportResult.transition_type]}${
+                            typeof lastExportResult.transition_ms ===
+                              "number" && lastExportResult.transition_ms > 0
+                              ? ` ${lastExportResult.transition_ms}ms`
+                              : ""
+                          }`}
+                        </span>
+                      )}
+                    {lastExportResult.delivery_aspect &&
+                      lastExportResult.delivery_aspect !== "source" && (
+                        <span
+                          data-testid="timeline-export-aspect-badge"
+                          className="font-mono-tabular inline-flex items-center rounded-md border border-white/[0.14] bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium leading-4 text-[#ECEEF2]"
+                        >
+                          {`${lastExportResult.delivery_aspect}${
+                            lastExportResult.framing_mode === "contain"
+                              ? " Letterbox"
+                              : lastExportResult.framing_mode === "cover"
+                                ? " Fill"
+                                : ""
+                          }`}
+                        </span>
+                      )}
+                    {lastExportResult.has_opening_title === true && (
+                      <span
+                        data-testid="timeline-export-title-badge"
+                        className="inline-flex items-center rounded-md border border-[#3FB97C]/35 bg-[#3FB97C]/12 px-2 py-0.5 text-[11px] font-medium leading-4 text-[#A7E6C4]"
+                      >
+                        Opening Title
+                      </span>
+                    )}
+                    {lastExportResult.has_end_credits === true && (
+                      <span
+                        data-testid="timeline-export-credits-badge"
+                        className="inline-flex items-center rounded-md border border-[#3FB97C]/35 bg-[#3FB97C]/12 px-2 py-0.5 text-[11px] font-medium leading-4 text-[#A7E6C4]"
+                      >
+                        End Credits
                       </span>
                     )}
                   </div>

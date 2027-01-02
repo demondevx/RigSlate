@@ -25,10 +25,15 @@ except ImportError:
     _pil_image_cms = None  # type: ignore[assignment]
 
 from rigslate_server.errors import RigSlateError
+from rigslate_server.media.luts import (
+    escape_ffmpeg_lut_path,
+    resolve_lut_path,
+)
 from rigslate_server.media.subtitles import (
     SubtitleSegment,
     parse_srt,
     render_subtitle_overlay_png,
+    render_title_slate_png,
     write_srt_file,
 )
 
@@ -41,6 +46,23 @@ STATIC_IMAGE_CODECS = frozenset({"png", "mjpeg", "webp", "bmp", "tiff"})
 VALID_VIDEO_CODECS = frozenset({"h264", "hevc"})
 VALID_INTERPOLATION_FPS = frozenset({0, 24, 48, 60})
 VALID_AUDIO_CROSSFADE_MS = frozenset({0, 150, 300})
+VALID_VIDEO_TRANSITIONS = frozenset({"cut", "dissolve", "dip_to_black", "whip"})
+VALID_DELIVERY_ASPECTS = frozenset({"source", "16:9", "2.39:1", "9:16"})
+VALID_FRAMING_MODES = frozenset({"cover", "contain"})
+_XFADE_MAP: dict[str, str] = {
+    "dissolve": "fade",
+    "dip_to_black": "fadeblack",
+    "whip": "slideleft",
+}
+_MIN_TRANSITION_MS = 0
+_MAX_TRANSITION_MS = 1000
+_DEFAULT_TRANSITION_MS = 400
+_MIN_XFADE_DURATION_SEC = 0.04
+_MIN_OPENING_TITLE_SEC = 1.0
+_MAX_OPENING_TITLE_SEC = 6.0
+_MIN_END_CREDITS_SEC = 1.0
+_MAX_END_CREDITS_SEC = 8.0
+_SLATE_FADE_SEC = 0.35
 AUDIO_AUDIBLE_THRESHOLD_DB = -60.0
 LAB_MATCH_DEFAULT_STRENGTH = 0.65
 LAB_MATCH_SCALE_MIN = 0.75
@@ -897,6 +919,86 @@ async def apply_post_render_enhancements(
         raise
 
 
+async def resample_video_fps_atomic(src: Path, dest: Path, target_fps: int) -> Path:
+    """Resample video to target_fps atomically while preserving audio when present."""
+    if not await asyncio.to_thread(src.is_file):
+        raise FileNotFoundError(f"Source video file does not exist: {src}")
+
+    if (
+        isinstance(target_fps, bool)
+        or not isinstance(target_fps, int)
+        or not (8 <= target_fps <= 60)
+    ):
+        raise RigSlateError(
+            f"Resample target_fps must be between 8 and 60 (got {target_fps}).",
+            error_code="MEDIA_PIPELINE_ERROR",
+            status_code=400,
+            primary_action="Check Render Settings",
+        )
+
+    ffmpeg_bin = _require_ffmpeg()
+    src_has_audio = await _has_audio_stream(src)
+    await asyncio.to_thread(dest.parent.mkdir, parents=True, exist_ok=True)
+    tmp_path = dest.with_name(f"{dest.stem}.fps.tmp.mp4")
+
+    cmd: list[str] = [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(src),
+        "-map",
+        "0:v:0",
+        "-vf",
+        f"fps={target_fps},format=yuv420p",
+    ]
+    if src_has_audio:
+        cmd.extend(["-map", "0:a:0", "-c:a", "copy"])
+    else:
+        cmd.append("-an")
+    cmd.extend(
+        [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(tmp_path),
+        ]
+    )
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr_bytes = await proc.communicate()
+        tmp_exists = await asyncio.to_thread(tmp_path.exists)
+        if proc.returncode != 0 or not tmp_exists:
+            stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+            raise RigSlateError(
+                f"FFmpeg FPS resample failed with exit code {proc.returncode}.",
+                error_code="MEDIA_PIPELINE_ERROR",
+                status_code=500,
+                primary_action="Inspect Media Logs",
+                diagnostic_detail=stderr_text or None,
+            )
+
+        await asyncio.to_thread(os.replace, tmp_path, dest)
+        return dest
+    except BaseException:
+        await asyncio.to_thread(_unlink_quietly, tmp_path)
+        raise
+
+
 async def extract_poster_jpeg(video_path: Path, dest_jpg: Path) -> Path:
     ffmpeg_bin = _require_ffmpeg()
     await asyncio.to_thread(dest_jpg.parent.mkdir, parents=True, exist_ok=True)
@@ -1608,6 +1710,54 @@ def _is_positive_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
+def resolve_delivery_dimensions(
+    delivery_aspect: str | None,
+    fallback_width: int,
+    fallback_height: int,
+) -> tuple[int, int]:
+    """Resolve even target export dimensions for a delivery aspect preset or source fallback."""
+    if not _is_positive_int(fallback_width) or not _is_positive_int(fallback_height):
+        raise RigSlateError(
+            f"Export dimensions must be positive integers "
+            f"(got {fallback_width}x{fallback_height}).",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Export Settings",
+        )
+
+    if delivery_aspect is None:
+        return (snap_to_stride(fallback_width, 2), snap_to_stride(fallback_height, 2))
+
+    if not isinstance(delivery_aspect, str):
+        raise RigSlateError(
+            f"Unsupported delivery_aspect '{delivery_aspect}' "
+            "(expected one of source, 16:9, 2.39:1, 9:16).",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Export Settings",
+        )
+
+    normalized = delivery_aspect.strip()
+    if normalized in ("", "source"):
+        return (snap_to_stride(fallback_width, 2), snap_to_stride(fallback_height, 2))
+
+    if normalized not in VALID_DELIVERY_ASPECTS:
+        raise RigSlateError(
+            f"Unsupported delivery_aspect '{delivery_aspect}' "
+            "(expected one of source, 16:9, 2.39:1, 9:16).",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Export Settings",
+        )
+
+    is_hd = max(fallback_width, fallback_height) >= 1600
+    if normalized == "16:9":
+        return (1920, 1080) if is_hd else (1280, 720)
+    if normalized == "2.39:1":
+        return (1920, 804) if is_hd else (1280, 536)
+    return (1080, 1920) if is_hd else (720, 1280)
+
+
 def _parse_aspect_ratio(aspect_ratio: str) -> tuple[float, float] | None:
     stripped = aspect_ratio.strip()
     if not stripped:
@@ -2123,6 +2273,24 @@ async def _probe_reel_clip_audio_plans(
     return plans
 
 
+def _build_framing_filter(
+    aligned_width: int,
+    aligned_height: int,
+    *,
+    delivery_aspect: str,
+    framing_mode: str,
+) -> str:
+    if framing_mode == "cover" and delivery_aspect != "source":
+        return (
+            f"scale={aligned_width}:{aligned_height}:force_original_aspect_ratio=increase,"
+            f"crop={aligned_width}:{aligned_height},setsar=1"
+        )
+    return (
+        f"scale={aligned_width}:{aligned_height}:force_original_aspect_ratio=decrease,"
+        f"pad={aligned_width}:{aligned_height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
+    )
+
+
 def _build_reel_batch_filter_complex(
     batch_clips: list[TimelineClipSpec],
     batch_audio_plans: list[_ClipAudioPlan] | None,
@@ -2134,9 +2302,30 @@ def _build_reel_batch_filter_complex(
     target_fps: int,
     audio_crossfade_ms: int,
     normalize_loudness: bool,
+    include_preserved_audio: bool | None = None,
+    delivery_aspect: str = "source",
+    framing_mode: str = "cover",
+    xfade_transition: str | None = None,
+    xfade_duration_sec: float = 0.0,
+    lut_filter_expr: str | None = None,
 ) -> str:
     clip_filters: list[str] = []
     batch_count = len(batch_clips)
+    use_preserved_audio = (
+        (batch_audio_plans is not None)
+        if include_preserved_audio is None
+        else include_preserved_audio
+    )
+    use_xfade_mode = bool(
+        xfade_transition and xfade_duration_sec >= _MIN_XFADE_DURATION_SEC and total_clip_count >= 2
+    )
+    apply_batch_xfade = bool(use_xfade_mode and batch_count >= 2 and batch_audio_plans is not None)
+    framing_expr = _build_framing_filter(
+        aligned_width,
+        aligned_height,
+        delivery_aspect=delivery_aspect,
+        framing_mode=framing_mode,
+    )
 
     for local_idx, clip in enumerate(batch_clips):
         start_sec = clip.trim_in_ms / 1000.0
@@ -2146,73 +2335,180 @@ def _build_reel_batch_filter_complex(
         else:
             trim_expr = f"trim=start={start_sec:.3f}"
 
-        clip_filters.append(
-            f"[{local_idx}:v]{trim_expr},setpts=PTS-STARTPTS,"
-            f"scale={aligned_width}:{aligned_height}:force_original_aspect_ratio=decrease,"
-            f"pad={aligned_width}:{aligned_height}:(ow-iw)/2:(oh-ih)/2:color=black,"
-            f"setsar=1,fps={target_fps},format=yuv420p[v{local_idx}]"
-        )
-
-    if batch_audio_plans is None:
-        concat_v_inputs = "".join(f"[v{idx}]" for idx in range(batch_count))
-        clip_filters.append(f"{concat_v_inputs}concat=n={batch_count}:v=1:a=0[vout]")
-        return ";".join(clip_filters)
-
-    for local_idx, (clip, plan) in enumerate(zip(batch_clips, batch_audio_plans, strict=True)):
-        global_idx = global_start_index + local_idx
-        start_sec = clip.trim_in_ms / 1000.0
-        if plan.has_audio:
-            if plan.bound_end_sec is not None and plan.bound_end_sec > start_sec:
-                atrim_expr = f"atrim=start={start_sec:.4f}:end={plan.bound_end_sec:.4f}"
-            else:
-                atrim_expr = f"atrim=start={start_sec:.4f}"
-            audio_chain = (
-                f"[{local_idx}:a]{atrim_expr},asetpts=PTS-STARTPTS,"
-                "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
+        if apply_batch_xfade and batch_audio_plans is not None:
+            snapped_frames = max(
+                1,
+                round(batch_audio_plans[local_idx].snapped_dur_sec * target_fps),
             )
-            if normalize_loudness and plan.can_normalize:
-                audio_chain += (
-                    ",loudnorm=I=-18:TP=-1.5:LRA=11,"
-                    "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
-                )
-            audio_chain += (
-                f",apad=whole_dur={plan.snapped_dur_sec:.4f},"
-                f"atrim=0:{plan.snapped_dur_sec:.4f},"
-                "asetpts=PTS-STARTPTS"
+            clip_filters.append(
+                f"[{local_idx}:v]{trim_expr},setpts=PTS-STARTPTS,"
+                f"{framing_expr},settb=AVTB,fps={target_fps},"
+                f"trim=end_frame={snapped_frames},setpts=PTS-STARTPTS,"
+                f"format=yuv420p[v{local_idx}]"
             )
         else:
-            audio_chain = (
-                f"anullsrc=r=48000:cl=stereo,atrim=duration={plan.snapped_dur_sec:.4f},"
-                "asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo"
+            clip_filters.append(
+                f"[{local_idx}:v]{trim_expr},setpts=PTS-STARTPTS,"
+                f"{framing_expr},fps={target_fps},format=yuv420p[v{local_idx}]"
             )
 
-        if audio_crossfade_ms > 0 and total_clip_count > 1:
-            half_fade_sec = round(
-                min(audio_crossfade_ms / 2000.0, 0.35 * plan.snapped_dur_sec),
-                4,
-            )
-            if half_fade_sec >= 0.005:
-                if global_idx > 0:
-                    audio_chain += f",afade=t=in:st=0:d={half_fade_sec:.4f}:curve=tri"
-                if global_idx < total_clip_count - 1:
-                    fade_out_start = max(0.0, plan.snapped_dur_sec - half_fade_sec)
+    if use_preserved_audio and batch_audio_plans is not None:
+        for local_idx, (clip, plan) in enumerate(zip(batch_clips, batch_audio_plans, strict=True)):
+            global_idx = global_start_index + local_idx
+            start_sec = clip.trim_in_ms / 1000.0
+            if plan.has_audio:
+                if plan.bound_end_sec is not None and plan.bound_end_sec > start_sec:
+                    atrim_expr = f"atrim=start={start_sec:.4f}:end={plan.bound_end_sec:.4f}"
+                else:
+                    atrim_expr = f"atrim=start={start_sec:.4f}"
+                audio_chain = (
+                    f"[{local_idx}:a]{atrim_expr},asetpts=PTS-STARTPTS,"
+                    "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
+                )
+                if normalize_loudness and plan.can_normalize:
                     audio_chain += (
-                        f",afade=t=out:st={fade_out_start:.4f}:d={half_fade_sec:.4f}:curve=tri"
+                        ",loudnorm=I=-18:TP=-1.5:LRA=11,"
+                        "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
                     )
+                audio_chain += (
+                    f",apad=whole_dur={plan.snapped_dur_sec:.4f},"
+                    f"atrim=0:{plan.snapped_dur_sec:.4f},"
+                    "asetpts=PTS-STARTPTS"
+                )
+            else:
+                audio_chain = (
+                    f"anullsrc=r=48000:cl=stereo,atrim=duration={plan.snapped_dur_sec:.4f},"
+                    "asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo"
+                )
 
-        clip_filters.append(f"{audio_chain}[a{local_idx}]")
+            if not use_xfade_mode and audio_crossfade_ms > 0 and total_clip_count > 1:
+                half_fade_sec = round(
+                    min(audio_crossfade_ms / 2000.0, 0.35 * plan.snapped_dur_sec),
+                    4,
+                )
+                if half_fade_sec >= 0.005:
+                    if global_idx > 0:
+                        audio_chain += f",afade=t=in:st=0:d={half_fade_sec:.4f}:curve=tri"
+                    if global_idx < total_clip_count - 1:
+                        fade_out_start = max(0.0, plan.snapped_dur_sec - half_fade_sec)
+                        audio_chain += (
+                            f",afade=t=out:st={fade_out_start:.4f}:d={half_fade_sec:.4f}:curve=tri"
+                        )
 
-    # Use a single interleaved concat=n=N:v=1:a=1 filter so video and audio advance in
-    # lockstep across clips and never trigger FFmpeg 6.x separate-branch filter queue ENOSPC.
-    if batch_count == 1:
-        clip_filters.append("[v0]null[vout]")
-        clip_filters.append("[a0]asetpts=PTS-STARTPTS[aout]")
+            clip_filters.append(f"{audio_chain}[a{local_idx}]")
+
+    v_final_label = "vout_pre_lut" if lut_filter_expr else "vout"
+
+    if apply_batch_xfade and batch_audio_plans is not None and xfade_transition is not None:
+        accumulated_dur = batch_audio_plans[0].snapped_dur_sec
+        prev_v = "v0"
+        for idx in range(1, batch_count):
+            clip_dur = batch_audio_plans[idx].snapped_dur_sec
+            offset = max(0.0, round(accumulated_dur - xfade_duration_sec, 4))
+            next_v = v_final_label if idx == batch_count - 1 else f"vx{idx}"
+            clip_filters.append(
+                f"[{prev_v}][v{idx}]xfade=transition={xfade_transition}:"
+                f"duration={xfade_duration_sec:.4f}:offset={offset:.4f}[{next_v}]"
+            )
+            accumulated_dur = accumulated_dur + clip_dur - xfade_duration_sec
+            prev_v = next_v
+
+        if use_preserved_audio:
+            prev_a = "a0"
+            for idx in range(1, batch_count):
+                next_a = "aout_raw" if idx == batch_count - 1 else f"ax{idx}"
+                clip_filters.append(
+                    f"[{prev_a}][a{idx}]acrossfade=d={xfade_duration_sec:.4f}:"
+                    f"c1=tri:c2=tri[{next_a}]"
+                )
+                prev_a = next_a
+            clip_filters.append("[aout_raw]asetpts=PTS-STARTPTS[aout]")
+    elif not use_preserved_audio:
+        if batch_count == 1:
+            clip_filters.append(f"[v0]null[{v_final_label}]")
+        else:
+            concat_v_inputs = "".join(f"[v{idx}]" for idx in range(batch_count))
+            clip_filters.append(f"{concat_v_inputs}concat=n={batch_count}:v=1:a=0[{v_final_label}]")
     else:
-        concat_av_inputs = "".join(f"[v{idx}][a{idx}]" for idx in range(batch_count))
-        clip_filters.append(f"{concat_av_inputs}concat=n={batch_count}:v=1:a=1[vout][aout_raw]")
-        clip_filters.append("[aout_raw]asetpts=PTS-STARTPTS[aout]")
+        # Use a single interleaved concat=n=N:v=1:a=1 filter so video and audio advance in
+        # lockstep across clips and never trigger FFmpeg 6.x separate-branch filter queue ENOSPC.
+        if batch_count == 1:
+            clip_filters.append(f"[v0]null[{v_final_label}]")
+            clip_filters.append("[a0]asetpts=PTS-STARTPTS[aout]")
+        else:
+            concat_av_inputs = "".join(f"[v{idx}][a{idx}]" for idx in range(batch_count))
+            clip_filters.append(
+                f"{concat_av_inputs}concat=n={batch_count}:v=1:a=1[{v_final_label}][aout_raw]"
+            )
+            clip_filters.append("[aout_raw]asetpts=PTS-STARTPTS[aout]")
+
+    if lut_filter_expr:
+        clip_filters.append(f"[{v_final_label}]{lut_filter_expr},format=yuv420p[vout]")
 
     return ";".join(clip_filters)
+
+
+def _build_chunk_xfade_stitch_filter_complex(
+    chunk_video_durations: list[float],
+    *,
+    target_fps: int,
+    use_preserved_audio: bool,
+    xfade_transition: str,
+    xfade_duration_sec: float,
+    lut_filter_expr: str | None,
+) -> str:
+    chunk_count = len(chunk_video_durations)
+    min_chunk_dur = min(chunk_video_durations)
+    eff_d = round(min(xfade_duration_sec, 0.4 * min_chunk_dur), 4)
+    filters: list[str] = []
+
+    for idx, chunk_dur in enumerate(chunk_video_durations):
+        filters.append(
+            f"[{idx}:v]setpts=PTS-STARTPTS,settb=AVTB,fps={target_fps},format=yuv420p[cv{idx}]"
+        )
+        if use_preserved_audio:
+            filters.append(
+                f"[{idx}:a]asetpts=PTS-STARTPTS,"
+                "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"apad=whole_dur={chunk_dur:.6f},atrim=0:{chunk_dur:.6f},"
+                f"asetpts=PTS-STARTPTS[ca{idx}]"
+            )
+
+    v_final_label = "vout_pre_lut" if lut_filter_expr else "vout"
+    if eff_d >= _MIN_XFADE_DURATION_SEC and chunk_count >= 2:
+        accum = chunk_video_durations[0]
+        prev_v = "cv0"
+        for idx in range(1, chunk_count):
+            offset = max(0.0, round(accum - eff_d, 4))
+            next_v = v_final_label if idx == chunk_count - 1 else f"cvx{idx}"
+            filters.append(
+                f"[{prev_v}][cv{idx}]xfade=transition={xfade_transition}:"
+                f"duration={eff_d:.4f}:offset={offset:.4f}[{next_v}]"
+            )
+            accum = accum + chunk_video_durations[idx] - eff_d
+            prev_v = next_v
+
+        if use_preserved_audio:
+            prev_a = "ca0"
+            for idx in range(1, chunk_count):
+                next_a = "aout_raw" if idx == chunk_count - 1 else f"cax{idx}"
+                filters.append(
+                    f"[{prev_a}][ca{idx}]acrossfade=d={eff_d:.4f}:c1=tri:c2=tri[{next_a}]"
+                )
+                prev_a = next_a
+            filters.append("[aout_raw]asetpts=PTS-STARTPTS[aout]")
+    elif use_preserved_audio:
+        concat_av = "".join(f"[cv{idx}][ca{idx}]" for idx in range(chunk_count))
+        filters.append(f"{concat_av}concat=n={chunk_count}:v=1:a=1[{v_final_label}][aout_raw]")
+        filters.append("[aout_raw]asetpts=PTS-STARTPTS[aout]")
+    else:
+        concat_v = "".join(f"[cv{idx}]" for idx in range(chunk_count))
+        filters.append(f"{concat_v}concat=n={chunk_count}:v=1:a=0[{v_final_label}]")
+
+    if lut_filter_expr:
+        filters.append(f"[{v_final_label}]{lut_filter_expr},format=yuv420p[vout]")
+
+    return ";".join(filters)
 
 
 async def _run_reel_ffmpeg_cmd(cmd: list[str], expected_output: Path) -> None:
@@ -2893,6 +3189,294 @@ async def burn_subtitles_onto_video(
     }
 
 
+def _validate_finite_float_range(
+    value: float,
+    *,
+    field_name: str,
+    min_val: float,
+    max_val: float,
+) -> float:
+    if isinstance(value, bool):
+        raise RigSlateError(
+            f"Export parameter '{field_name}' must be a finite number (got {value!r}).",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Export Settings",
+        )
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError) as exc:
+        raise RigSlateError(
+            f"Export parameter '{field_name}' must be a finite number (got {value!r}).",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Export Settings",
+        ) from exc
+    if not math.isfinite(numeric) or not (min_val <= numeric <= max_val):
+        raise RigSlateError(
+            f"Export parameter '{field_name}' must be between {min_val} and {max_val} "
+            f"(got {value!r}).",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Export Settings",
+        )
+    return round(numeric, 4)
+
+
+def _split_credits_title_and_subtitle(credits_text: str) -> tuple[str, str | None]:
+    normalized = credits_text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = [line.strip() for line in normalized.split("\n") if line.strip()]
+    if not lines:
+        return ("", None)
+    if len(lines) == 1:
+        return (lines[0], None)
+    return (lines[0], " / ".join(lines[1:]))
+
+
+async def _render_title_slate_clip(
+    *,
+    ffmpeg_bin: str,
+    title: str,
+    subtitle: str | None,
+    width: int,
+    height: int,
+    target_fps: int,
+    duration_sec: float,
+    include_audio: bool,
+    tmp_dir: Path,
+    stem: str,
+) -> tuple[Path, float]:
+    slate_png = tmp_dir / f"{stem}.png"
+    await asyncio.to_thread(render_title_slate_png, title, subtitle, width, height, slate_png)
+    if not await asyncio.to_thread(_is_non_empty_file_sync, slate_png):
+        raise RigSlateError(
+            f"Title slate renderer produced no PNG for '{stem}'.",
+            error_code="MEDIA_PIPELINE_ERROR",
+            status_code=500,
+            primary_action="Inspect Media Logs",
+        )
+
+    slate_frames = max(1, round(duration_sec * target_fps))
+    exact_dur = slate_frames / target_fps
+    fade_dur = round(min(_SLATE_FADE_SEC, exact_dur * 0.35), 4)
+    fade_out_start = round(max(0.0, exact_dur - fade_dur), 4)
+
+    dest_mkv = tmp_dir / f"{stem}.mkv"
+    cmd: list[str] = [
+        ffmpeg_bin,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-loop",
+        "1",
+        "-framerate",
+        str(target_fps),
+        "-t",
+        f"{exact_dur:.6f}",
+        "-i",
+        str(slate_png),
+    ]
+    if include_audio:
+        cmd.extend(
+            [
+                "-f",
+                "lavfi",
+                "-t",
+                f"{exact_dur:.6f}",
+                "-i",
+                "anullsrc=channel_layout=stereo:sample_rate=48000",
+            ]
+        )
+
+    vf = (
+        f"scale={width}:{height},setsar=1,fps={target_fps},"
+        f"fade=t=in:st=0:d={fade_dur:.4f},"
+        f"fade=t=out:st={fade_out_start:.4f}:d={fade_dur:.4f},"
+        f"trim=end_frame={slate_frames},setpts=PTS-STARTPTS,format=yuv420p"
+    )
+    cmd.extend(["-map", "0:v:0", "-vf", vf])
+
+    if include_audio:
+        cmd.extend(
+            [
+                "-map",
+                "1:a:0",
+                "-af",
+                f"apad=whole_dur={exact_dur:.6f},atrim=0:{exact_dur:.6f},asetpts=PTS-STARTPTS",
+                "-c:a",
+                "pcm_s16le",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+            ]
+        )
+    else:
+        cmd.append("-an")
+
+    cmd.extend(
+        [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "14",
+            "-pix_fmt",
+            "yuv420p",
+            str(dest_mkv),
+        ]
+    )
+    await _run_reel_ffmpeg_cmd(cmd, dest_mkv)
+    return (dest_mkv, exact_dur)
+
+
+async def _apply_title_and_credits_slates(
+    *,
+    ffmpeg_bin: str,
+    film_mp4: Path,
+    aligned_width: int,
+    aligned_height: int,
+    target_fps: int,
+    include_audio: bool,
+    opening_title: str | None,
+    opening_subtitle: str | None,
+    opening_title_sec: float,
+    end_credits: str | None,
+    end_credits_sec: float,
+) -> None:
+    if opening_title is None and end_credits is None:
+        return
+
+    tmp_dir = Path(
+        await asyncio.to_thread(
+            tempfile.mkdtemp,
+            prefix="rigslate_slates_",
+            dir=str(film_mp4.parent),
+        )
+    )
+    slated_tmp = film_mp4.with_name(f"{film_mp4.stem}.slated.mp4")
+
+    try:
+        segments: list[tuple[Path, float | None]] = []
+
+        if opening_title is not None:
+            opening_mkv, opening_dur = await _render_title_slate_clip(
+                ffmpeg_bin=ffmpeg_bin,
+                title=opening_title,
+                subtitle=opening_subtitle,
+                width=aligned_width,
+                height=aligned_height,
+                target_fps=target_fps,
+                duration_sec=opening_title_sec,
+                include_audio=include_audio,
+                tmp_dir=tmp_dir,
+                stem="opening_slate",
+            )
+            segments.append((opening_mkv, opening_dur))
+
+        film_v_dur: float | None = None
+        if include_audio:
+            film_sync = await probe_av_sync(film_mp4)
+            film_v_dur = _parse_optional_positive_float(film_sync.get("video_duration_sec"))
+        segments.append((film_mp4, film_v_dur))
+
+        if end_credits is not None:
+            credits_title, credits_sub = _split_credits_title_and_subtitle(end_credits)
+            credits_mkv, credits_dur = await _render_title_slate_clip(
+                ffmpeg_bin=ffmpeg_bin,
+                title=credits_title,
+                subtitle=credits_sub,
+                width=aligned_width,
+                height=aligned_height,
+                target_fps=target_fps,
+                duration_sec=end_credits_sec,
+                include_audio=include_audio,
+                tmp_dir=tmp_dir,
+                stem="end_credits_slate",
+            )
+            segments.append((credits_mkv, credits_dur))
+
+        cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
+        for seg_path, _ in segments:
+            cmd.extend(["-i", str(seg_path)])
+
+        filter_parts: list[str] = []
+        for idx, (_, seg_dur) in enumerate(segments):
+            filter_parts.append(
+                f"[{idx}:v]scale={aligned_width}:{aligned_height},setsar=1,"
+                f"fps={target_fps},format=yuv420p,setpts=PTS-STARTPTS[sv{idx}]"
+            )
+            if include_audio:
+                audio_part = (
+                    f"[{idx}:a]aresample=48000,"
+                    "aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS"
+                )
+                if seg_dur is not None and seg_dur > 0.0:
+                    audio_part += (
+                        f",apad=whole_dur={seg_dur:.6f},atrim=0:{seg_dur:.6f},asetpts=PTS-STARTPTS"
+                    )
+                filter_parts.append(f"{audio_part}[sa{idx}]")
+
+        seg_count = len(segments)
+        if include_audio:
+            concat_inputs = "".join(f"[sv{idx}][sa{idx}]" for idx in range(seg_count))
+            filter_parts.append(f"{concat_inputs}concat=n={seg_count}:v=1:a=1[vout][aout_raw]")
+            filter_parts.append("[aout_raw]asetpts=PTS-STARTPTS[aout]")
+        else:
+            concat_inputs = "".join(f"[sv{idx}]" for idx in range(seg_count))
+            filter_parts.append(f"{concat_inputs}concat=n={seg_count}:v=1:a=0[vout]")
+
+        cmd.extend(["-filter_complex", ";".join(filter_parts), "-map", "[vout]"])
+        if include_audio:
+            cmd.extend(
+                [
+                    "-map",
+                    "[aout]",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                ]
+            )
+        else:
+            cmd.append("-an")
+
+        cmd.extend(
+            [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "18",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(slated_tmp),
+            ]
+        )
+
+        await _run_reel_ffmpeg_cmd(cmd, slated_tmp)
+        await _align_reel_av_if_needed(
+            ffmpeg_bin=ffmpeg_bin,
+            mp4_path=slated_tmp,
+            include_audio_track=include_audio,
+        )
+        await asyncio.to_thread(os.replace, slated_tmp, film_mp4)
+    except BaseException:
+        await asyncio.to_thread(_unlink_quietly, slated_tmp)
+        raise
+    finally:
+        await asyncio.to_thread(_rmtree_quietly, tmp_dir)
+
+
 async def export_rough_cut_reel(
     clips: list[TimelineClipSpec],
     dest_mp4: Path,
@@ -2913,6 +3497,16 @@ async def export_rough_cut_reel(
     subtitle_srt_text: str | None = None,
     srt_output_path: Path | None = None,
     burn_subtitles: bool = False,
+    lut_preset: str | None = None,
+    transition_type: str = "cut",
+    transition_ms: int = 0,
+    opening_title: str | None = None,
+    opening_subtitle: str | None = None,
+    opening_title_sec: float = 2.5,
+    end_credits: str | None = None,
+    end_credits_sec: float = 3.0,
+    delivery_aspect: str | None = None,
+    framing_mode: str = "cover",
 ) -> dict[str, Any]:
     if not clips:
         raise RigSlateError(
@@ -2953,6 +3547,90 @@ async def export_rough_cut_reel(
             status_code=400,
             primary_action="Check Export Settings",
         )
+
+    if not isinstance(transition_type, str) or transition_type not in VALID_VIDEO_TRANSITIONS:
+        raise RigSlateError(
+            f"Export transition_type must be one of cut, dissolve, dip_to_black, or whip "
+            f"(got {transition_type!r}).",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Export Settings",
+        )
+
+    if (
+        isinstance(transition_ms, bool)
+        or not isinstance(transition_ms, int)
+        or not (_MIN_TRANSITION_MS <= transition_ms <= _MAX_TRANSITION_MS)
+    ):
+        raise RigSlateError(
+            f"Export transition_ms must be between {_MIN_TRANSITION_MS} and {_MAX_TRANSITION_MS} "
+            f"(got {transition_ms}).",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Export Settings",
+        )
+
+    if not isinstance(framing_mode, str) or framing_mode not in VALID_FRAMING_MODES:
+        raise RigSlateError(
+            f"Export framing_mode must be one of cover or contain (got {framing_mode!r}).",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Export Settings",
+        )
+
+    valid_opening_title_sec = _validate_finite_float_range(
+        opening_title_sec,
+        field_name="opening_title_sec",
+        min_val=_MIN_OPENING_TITLE_SEC,
+        max_val=_MAX_OPENING_TITLE_SEC,
+    )
+    valid_end_credits_sec = _validate_finite_float_range(
+        end_credits_sec,
+        field_name="end_credits_sec",
+        min_val=_MIN_END_CREDITS_SEC,
+        max_val=_MAX_END_CREDITS_SEC,
+    )
+
+    aligned_width, aligned_height = resolve_delivery_dimensions(
+        delivery_aspect,
+        target_width,
+        target_height,
+    )
+    normalized_delivery_aspect = (
+        delivery_aspect.strip()
+        if isinstance(delivery_aspect, str) and delivery_aspect.strip() not in ("", "source")
+        else "source"
+    )
+
+    lut_path = resolve_lut_path(lut_preset)
+    normalized_lut_preset = (
+        lut_preset.strip().lower()
+        if isinstance(lut_preset, str) and lut_preset.strip() and lut_path is not None
+        else "none"
+    )
+    lut_filter_expr = (
+        f"lut3d=file='{escape_ffmpeg_lut_path(lut_path)}':interp=tetrahedral"
+        if lut_path is not None
+        else None
+    )
+
+    effective_transition_ms = (
+        0
+        if transition_type == "cut"
+        else (_DEFAULT_TRANSITION_MS if transition_ms == 0 else transition_ms)
+    )
+
+    cleaned_opening_title = (
+        opening_title.strip() if isinstance(opening_title, str) and opening_title.strip() else None
+    )
+    cleaned_opening_subtitle = (
+        opening_subtitle.strip()
+        if isinstance(opening_subtitle, str) and opening_subtitle.strip()
+        else None
+    )
+    cleaned_end_credits = (
+        end_credits.strip() if isinstance(end_credits, str) and end_credits.strip() else None
+    )
 
     clamped_music_gain_db = _clamp_finite_float(
         music_gain_db,
@@ -3026,8 +3704,6 @@ async def export_rough_cut_reel(
         )
 
     ffmpeg_bin = _require_ffmpeg()
-    aligned_width = snap_to_stride(target_width, 2)
-    aligned_height = snap_to_stride(target_height, 2)
 
     await asyncio.to_thread(dest_mp4.parent.mkdir, parents=True, exist_ok=True)
     tmp_path = dest_mp4.with_name(f"{dest_mp4.stem}.tmp.mp4")
@@ -3035,20 +3711,35 @@ async def export_rough_cut_reel(
     audible_clip_count = 0
     normalized_clip_count = 0
     use_preserved_audio = include_audio_track and preserve_clip_audio
-    audio_plans: list[_ClipAudioPlan] | None = None
+    want_video_transition = (
+        transition_type != "cut" and effective_transition_ms > 0 and len(clips) >= 2
+    )
+    clip_plans: list[_ClipAudioPlan] | None = None
 
-    if use_preserved_audio:
-        audio_plans = await _probe_reel_clip_audio_plans(
+    if use_preserved_audio or want_video_transition:
+        clip_plans = await _probe_reel_clip_audio_plans(
             clips,
             target_fps=target_fps,
-            normalize_loudness=normalize_loudness,
+            normalize_loudness=(normalize_loudness and use_preserved_audio),
         )
-        audible_clip_count = sum(1 for plan in audio_plans if plan.has_audio)
-        normalized_clip_count = sum(
-            1
-            for plan in audio_plans
-            if plan.has_audio and normalize_loudness and plan.can_normalize
-        )
+        if use_preserved_audio:
+            audible_clip_count = sum(1 for plan in clip_plans if plan.has_audio)
+            normalized_clip_count = sum(
+                1
+                for plan in clip_plans
+                if plan.has_audio and normalize_loudness and plan.can_normalize
+            )
+
+    xfade_transition: str | None = None
+    xfade_duration_sec = 0.0
+    if want_video_transition and clip_plans is not None:
+        min_clip_dur = min(plan.snapped_dur_sec for plan in clip_plans)
+        candidate_d = round(min(effective_transition_ms / 1000.0, 0.4 * min_clip_dur), 4)
+        if candidate_d >= _MIN_XFADE_DURATION_SEC:
+            xfade_transition = _XFADE_MAP[transition_type]
+            xfade_duration_sec = candidate_d
+
+    use_xfade = xfade_transition is not None and xfade_duration_sec >= _MIN_XFADE_DURATION_SEC
 
     has_external_stems = voiceover_path is not None or music_path is not None
     effective_has_audio = bool(include_audio_track or has_external_stems)
@@ -3062,7 +3753,7 @@ async def export_rough_cut_reel(
         if len(clips) <= _REEL_CHUNK_CLIP_LIMIT:
             filter_complex = _build_reel_batch_filter_complex(
                 clips,
-                audio_plans,
+                clip_plans,
                 global_start_index=0,
                 total_clip_count=len(clips),
                 aligned_width=aligned_width,
@@ -3070,6 +3761,12 @@ async def export_rough_cut_reel(
                 target_fps=target_fps,
                 audio_crossfade_ms=audio_crossfade_ms,
                 normalize_loudness=normalize_loudness,
+                include_preserved_audio=use_preserved_audio,
+                delivery_aspect=normalized_delivery_aspect,
+                framing_mode=framing_mode,
+                xfade_transition=xfade_transition,
+                xfade_duration_sec=xfade_duration_sec,
+                lut_filter_expr=lut_filter_expr,
             )
 
             cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
@@ -3149,7 +3846,7 @@ async def export_rough_cut_reel(
                 batch_end = min(len(clips), batch_start + _REEL_CHUNK_CLIP_LIMIT)
                 batch_clips = clips[batch_start:batch_end]
                 batch_plans = (
-                    audio_plans[batch_start:batch_end] if audio_plans is not None else None
+                    clip_plans[batch_start:batch_end] if clip_plans is not None else None
                 )
                 chunk_path = tmp_chunk_dir / f"chunk_{batch_start:04d}.mkv"
                 batch_filter = _build_reel_batch_filter_complex(
@@ -3162,6 +3859,12 @@ async def export_rough_cut_reel(
                     target_fps=target_fps,
                     audio_crossfade_ms=audio_crossfade_ms,
                     normalize_loudness=normalize_loudness,
+                    include_preserved_audio=use_preserved_audio,
+                    delivery_aspect=normalized_delivery_aspect,
+                    framing_mode=framing_mode,
+                    xfade_transition=xfade_transition,
+                    xfade_duration_sec=xfade_duration_sec,
+                    lut_filter_expr=None,
                 )
                 chunk_cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
                 for clip in batch_clips:
@@ -3198,95 +3901,174 @@ async def export_rough_cut_reel(
                 )
                 await _run_reel_ffmpeg_cmd(chunk_cmd, chunk_path)
                 chunk_paths.append(chunk_path)
-                if use_preserved_audio:
+                if use_preserved_audio or use_xfade:
                     chunk_sync = await probe_av_sync(chunk_path)
                     chunk_v_dur = _parse_optional_positive_float(
                         chunk_sync.get("video_duration_sec")
                     )
+                    if chunk_v_dur is None:
+                        chunk_probe = await probe_media(chunk_path)
+                        raw_ms = chunk_probe.get("duration_ms")
+                        if isinstance(raw_ms, int) and not isinstance(raw_ms, bool) and raw_ms > 0:
+                            chunk_v_dur = raw_ms / 1000.0
                     if chunk_v_dur is not None:
                         chunk_video_durations.append(chunk_v_dur)
 
-            concat_list_path = tmp_chunk_dir / "chunks.txt"
-            await asyncio.to_thread(_write_concat_list_sync, concat_list_path, chunk_paths)
-
-            stitch_cmd: list[str] = [
-                ffmpeg_bin,
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(concat_list_path),
-            ]
-            if include_audio_track and not preserve_clip_audio:
-                stitch_cmd.extend(
-                    [
-                        "-f",
-                        "lavfi",
-                        "-i",
-                        "anullsrc=channel_layout=stereo:sample_rate=48000",
-                    ]
+            if (
+                use_xfade
+                and xfade_transition is not None
+                and len(chunk_paths) >= 2
+                and len(chunk_video_durations) == len(chunk_paths)
+            ):
+                stitch_filter = _build_chunk_xfade_stitch_filter_complex(
+                    chunk_video_durations,
+                    target_fps=target_fps,
+                    use_preserved_audio=use_preserved_audio,
+                    xfade_transition=xfade_transition,
+                    xfade_duration_sec=xfade_duration_sec,
+                    lut_filter_expr=lut_filter_expr,
                 )
-
-            stitch_cmd.extend(["-map", "0:v:0"])
-            if use_preserved_audio:
-                if len(chunk_video_durations) == len(chunk_paths) and chunk_video_durations:
-                    exact_total_sec = sum(chunk_video_durations)
-                    audio_tail_filter = (
-                        f"apad=whole_dur={exact_total_sec:.4f},"
-                        f"atrim=0:{exact_total_sec:.4f},"
-                        "asetpts=PTS-STARTPTS"
+                stitch_cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
+                for c_path in chunk_paths:
+                    stitch_cmd.extend(["-i", str(c_path)])
+                if include_audio_track and not preserve_clip_audio:
+                    stitch_cmd.extend(
+                        [
+                            "-f",
+                            "lavfi",
+                            "-i",
+                            "anullsrc=channel_layout=stereo:sample_rate=48000",
+                        ]
+                    )
+                stitch_cmd.extend(["-filter_complex", stitch_filter, "-map", "[vout]"])
+                if use_preserved_audio:
+                    stitch_cmd.extend(
+                        [
+                            "-map",
+                            "[aout]",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "192k",
+                            "-ar",
+                            "48000",
+                            "-ac",
+                            "2",
+                            "-shortest",
+                        ]
+                    )
+                elif include_audio_track:
+                    audio_input_idx = len(chunk_paths)
+                    stitch_cmd.extend(
+                        [
+                            "-map",
+                            f"{audio_input_idx}:a",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "128k",
+                            "-shortest",
+                        ]
                     )
                 else:
-                    audio_tail_filter = "apad,asetpts=PTS-STARTPTS"
+                    stitch_cmd.append("-an")
                 stitch_cmd.extend(
                     [
-                        "-map",
-                        "0:a:0",
-                        "-af",
-                        audio_tail_filter,
-                        "-c:a",
-                        "aac",
-                        "-b:a",
-                        "192k",
-                        "-ar",
-                        "48000",
-                        "-ac",
-                        "2",
-                        "-shortest",
+                        "-c:v",
+                        "libx264",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-movflags",
+                        "+faststart",
+                        str(tmp_path),
                     ]
                 )
-            elif include_audio_track:
-                stitch_cmd.extend(
-                    [
-                        "-map",
-                        "1:a",
-                        "-c:a",
-                        "aac",
-                        "-b:a",
-                        "128k",
-                        "-shortest",
-                    ]
-                )
+                await _run_reel_ffmpeg_cmd(stitch_cmd, tmp_path)
             else:
-                stitch_cmd.append("-an")
+                concat_list_path = tmp_chunk_dir / "chunks.txt"
+                await asyncio.to_thread(_write_concat_list_sync, concat_list_path, chunk_paths)
 
-            stitch_cmd.extend(
-                [
-                    "-c:v",
-                    "libx264",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-movflags",
-                    "+faststart",
-                    str(tmp_path),
+                stitch_cmd = [
+                    ffmpeg_bin,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_list_path),
                 ]
-            )
-            await _run_reel_ffmpeg_cmd(stitch_cmd, tmp_path)
+                if include_audio_track and not preserve_clip_audio:
+                    stitch_cmd.extend(
+                        [
+                            "-f",
+                            "lavfi",
+                            "-i",
+                            "anullsrc=channel_layout=stereo:sample_rate=48000",
+                        ]
+                    )
+
+                stitch_cmd.extend(["-map", "0:v:0"])
+                if lut_filter_expr is not None:
+                    stitch_cmd.extend(["-vf", f"{lut_filter_expr},format=yuv420p"])
+
+                if use_preserved_audio:
+                    if len(chunk_video_durations) == len(chunk_paths) and chunk_video_durations:
+                        exact_total_sec = sum(chunk_video_durations)
+                        audio_tail_filter = (
+                            f"apad=whole_dur={exact_total_sec:.4f},"
+                            f"atrim=0:{exact_total_sec:.4f},"
+                            "asetpts=PTS-STARTPTS"
+                        )
+                    else:
+                        audio_tail_filter = "apad,asetpts=PTS-STARTPTS"
+                    stitch_cmd.extend(
+                        [
+                            "-map",
+                            "0:a:0",
+                            "-af",
+                            audio_tail_filter,
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "192k",
+                            "-ar",
+                            "48000",
+                            "-ac",
+                            "2",
+                            "-shortest",
+                        ]
+                    )
+                elif include_audio_track:
+                    stitch_cmd.extend(
+                        [
+                            "-map",
+                            "1:a",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "128k",
+                            "-shortest",
+                        ]
+                    )
+                else:
+                    stitch_cmd.append("-an")
+
+                stitch_cmd.extend(
+                    [
+                        "-c:v",
+                        "libx264",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-movflags",
+                        "+faststart",
+                        str(tmp_path),
+                    ]
+                )
+                await _run_reel_ffmpeg_cmd(stitch_cmd, tmp_path)
 
         if has_external_stems:
             mix_result = await apply_three_stem_audio_mix(
@@ -3311,16 +4093,66 @@ async def export_rough_cut_reel(
             )
 
         if subtitle_srt_text is not None and subtitle_srt_text.strip():
-            sub_result = await burn_subtitles_onto_video(
-                tmp_path,
-                tmp_path,
-                subtitle_srt_text=subtitle_srt_text,
-                srt_output_path=srt_output_path,
-                burn_subtitles=burn_subtitles,
+            if cleaned_opening_title is not None:
+                if burn_subtitles:
+                    sub_result = await burn_subtitles_onto_video(
+                        tmp_path,
+                        tmp_path,
+                        subtitle_srt_text=subtitle_srt_text,
+                        srt_output_path=None,
+                        burn_subtitles=True,
+                    )
+                    subtitles_burned = bool(sub_result.get("subtitles_burned", False))
+                if srt_output_path is not None:
+                    parsed_segments = parse_srt(subtitle_srt_text)
+                    if parsed_segments:
+                        shifted_segments = [
+                            SubtitleSegment(
+                                index=seg.index,
+                                start_sec=round(
+                                    max(0.0, seg.start_sec) + valid_opening_title_sec,
+                                    3,
+                                ),
+                                end_sec=round(
+                                    max(0.0, seg.end_sec) + valid_opening_title_sec,
+                                    3,
+                                ),
+                                text=seg.text,
+                            )
+                            for seg in parsed_segments
+                        ]
+                        shifted_path = await asyncio.to_thread(
+                            write_srt_file,
+                            shifted_segments,
+                            srt_output_path,
+                        )
+                        written_srt_path = str(shifted_path)
+            else:
+                sub_result = await burn_subtitles_onto_video(
+                    tmp_path,
+                    tmp_path,
+                    subtitle_srt_text=subtitle_srt_text,
+                    srt_output_path=srt_output_path,
+                    burn_subtitles=burn_subtitles,
+                )
+                raw_srt = sub_result.get("srt_path")
+                written_srt_path = str(raw_srt) if isinstance(raw_srt, str) and raw_srt else None
+                subtitles_burned = bool(sub_result.get("subtitles_burned", False))
+
+        if cleaned_opening_title is not None or cleaned_end_credits is not None:
+            await _apply_title_and_credits_slates(
+                ffmpeg_bin=ffmpeg_bin,
+                film_mp4=tmp_path,
+                aligned_width=aligned_width,
+                aligned_height=aligned_height,
+                target_fps=target_fps,
+                include_audio=effective_has_audio,
+                opening_title=cleaned_opening_title,
+                opening_subtitle=cleaned_opening_subtitle,
+                opening_title_sec=valid_opening_title_sec,
+                end_credits=cleaned_end_credits,
+                end_credits_sec=valid_end_credits_sec,
             )
-            raw_srt = sub_result.get("srt_path")
-            written_srt_path = str(raw_srt) if isinstance(raw_srt, str) and raw_srt else None
-            subtitles_burned = bool(sub_result.get("subtitles_burned", False))
 
         await asyncio.to_thread(os.replace, tmp_path, dest_mp4)
     except BaseException:
@@ -3373,4 +4205,12 @@ async def export_rough_cut_reel(
         "ducking_applied": ducking_applied,
         "srt_path": written_srt_path,
         "subtitles_burned": subtitles_burned,
+        "lut_preset": normalized_lut_preset,
+        "lut_applied": lut_path is not None,
+        "transition_type": transition_type,
+        "transition_ms": effective_transition_ms if len(clips) > 1 else 0,
+        "has_opening_title": bool(cleaned_opening_title),
+        "has_end_credits": bool(cleaned_end_credits),
+        "delivery_aspect": normalized_delivery_aspect,
+        "framing_mode": framing_mode,
     }

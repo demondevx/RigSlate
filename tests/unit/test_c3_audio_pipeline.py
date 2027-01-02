@@ -232,8 +232,13 @@ class _RecordingMockAdapter(MockEngineAdapter):
 
     async def submit(self, graph: dict[str, Any], client_id: str) -> str:
         meta = graph.get("_meta", {})
-        is_mmaudio = isinstance(meta, dict) and meta.get("kind") == "mmaudio_v2a"
-        label = "mmaudio" if is_mmaudio else "video"
+        kind = meta.get("kind") if isinstance(meta, dict) else None
+        if kind == "mmaudio_v2a":
+            label = "mmaudio"
+        elif kind == "rife_interpolation":
+            label = "rife"
+        else:
+            label = "video"
         self.events.append(("submit", label))
         return await super().submit(graph, client_id)
 
@@ -1607,7 +1612,14 @@ async def test_worker_audio_mode_off_produces_silent_video_only_mp4(
         assert completed["has_audio"] is False
         assert completed["audio_mean_volume_db"] is None
         assert completed["resolved_params"]["audio_mode"] == "off"
-        assert spy_adapter.events == [("submit", "video")]
+        assert ("submit", "mmaudio") not in spy_adapter.events
+        assert spy_adapter.events == [
+            ("submit", "video"),
+            ("free_memory", True),
+            ("submit", "rife"),
+            ("free_memory", True),
+        ]
+        assert completed["resolved_params"]["rife_applied"] is True
 
         mp4_path = project_root / "takes" / f"{take_id}.mp4"
         sidecar_path = project_root / "takes" / f"{take_id}.json"

@@ -25,6 +25,7 @@ from rigslate_server.compiler.workflow_compiler import (
     StartFrameModelPreference,
     WorkflowCompiler,
     build_grounded_ambient_audio_prompt,
+    compile_rife_interpolation_workflow,
     compile_seedvr2_upscale_workflow,
     compute_oom_fallback,
     resolve_seedvr2_dimensions,
@@ -61,6 +62,7 @@ from rigslate_server.media.ffmpeg import (
     prepare_video_for_mmaudio_sync,
     probe_av_sync,
     probe_media,
+    resample_video_fps_atomic,
     resolve_dimensions,
     snap_to_stride,
     write_sidecar_json,
@@ -1693,6 +1695,7 @@ class RenderQueueWorker:
                     start_frame_name=start_frame_name,
                     source_video_filename=source_video_filename,
                     use_ltx_camera_lora=use_ltx_camera_lora,
+                    inject_inline_rife=False,
                 )
                 graph = compiled.graph
                 workflow_hash = compiled.workflow_hash
@@ -1712,6 +1715,7 @@ class RenderQueueWorker:
             resolved_params["output_resolution"] = output_resolution
             resolved_params["upscale_engine"] = upscale_engine
             resolved_params["seedvr2_applied"] = False
+            resolved_params["rife_applied"] = False
             resolved_params["audio_mode"] = audio_mode
             resolved_params["audio_prompt"] = audio_prompt
             resolved_params["audio_negative_prompt"] = audio_negative_prompt
@@ -1934,6 +1938,18 @@ class RenderQueueWorker:
             )
             seedvr2_remuxed_path = assert_within_root(
                 takes_dir / f".{take_id}.seedvr2_av.mp4",
+                project_root,
+            )
+            rife_raw_path = assert_within_root(
+                takes_dir / f".{take_id}.rife.mp4",
+                project_root,
+            )
+            rife_remuxed_path = assert_within_root(
+                takes_dir / f".{take_id}.rife_av.mp4",
+                project_root,
+            )
+            rife_snapped_path = assert_within_root(
+                takes_dir / f".{take_id}.rife_snapped.mp4",
                 project_root,
             )
             final_mp4_path = assert_within_root(takes_dir / f"{take_id}.mp4", project_root)
@@ -2381,6 +2397,221 @@ class RenderQueueWorker:
                     resolved_params["output_width"] = probed_up_w
                     resolved_params["output_height"] = probed_up_h
 
+                rife_applied = False
+                if interpolate_fps in (24, 48, 60):
+                    pre_rife_path = source_for_postpass
+                    pre_rife_probe = await probe_media(pre_rife_path)
+                    pre_rife_av = await probe_av_sync(pre_rife_path)
+                    pre_rife_has_audio = bool(pre_rife_av.get("has_audio"))
+                    raw_rife_fps = pre_rife_probe.get("fps") or pre_rife_av.get("video_fps")
+                    if (
+                        isinstance(raw_rife_fps, (int, float))
+                        and not isinstance(raw_rife_fps, bool)
+                        and float(raw_rife_fps) > 0.0
+                    ):
+                        probed_fps = float(raw_rife_fps)
+                    else:
+                        probed_fps = float(max(1, _as_int(resolved_params.get("fps"), 16)))
+
+                    if probed_fps < interpolate_fps - 0.5:
+                        # Evict prior video/audio/upscaler weights before loading RIFE.
+                        try:
+                            await self.adapter.free_memory(unload_models=True)
+                            self._eviction_count += 1
+                            self._last_model_signature = None
+                        except (RigSlateError, RuntimeError, OSError):
+                            logger.warning(
+                                "Failed to flush VRAM before RIFE frame interpolation",
+                                extra={"take_id": take_id},
+                            )
+
+                        await self.hub.broadcast(
+                            "job.progress",
+                            {
+                                "take_id": take_id,
+                                "stage": "interpolating_rife",
+                                "step": 0,
+                                "total_steps": 1,
+                                "eta_sec": None,
+                            },
+                        )
+
+                        uploaded_rife_video = await self.adapter.upload_image(pre_rife_path)
+                        typed_target_fps: Literal[24, 48, 60] = (
+                            60 if interpolate_fps == 60 else (48 if interpolate_fps == 48 else 24)
+                        )
+                        pre_rife_w = _optional_positive_int(pre_rife_probe.get("width"))
+                        pre_rife_h = _optional_positive_int(pre_rife_probe.get("height"))
+                        if self.compiler is not None:
+                            compiled_rife = self.compiler.compile_rife_interpolation(
+                                video_filename=uploaded_rife_video,
+                                source_fps=probed_fps,
+                                target_fps=typed_target_fps,
+                                filename_prefix=f"rigslate_rife_{take_id}",
+                                width=pre_rife_w,
+                                height=pre_rife_h,
+                                simulate_oom=bool(merged_params.get("simulate_oom", False)),
+                            )
+                        else:
+                            compiled_rife = compile_rife_interpolation_workflow(
+                                video_filename=uploaded_rife_video,
+                                source_fps=probed_fps,
+                                target_fps=typed_target_fps,
+                                filename_prefix=f"rigslate_rife_{take_id}",
+                                width=pre_rife_w,
+                                height=pre_rife_h,
+                                simulate_oom=bool(merged_params.get("simulate_oom", False)),
+                            )
+
+                        rife_prompt_id = await self.adapter.submit(
+                            compiled_rife.graph,
+                            client_id=f"rigslate-{take_id}-rife",
+                        )
+                        rife_started_at = time.monotonic()
+                        rife_output_ref: OutputRef | None = None
+                        rife_oom_message: str | None = None
+                        rife_error_message: str | None = None
+                        rife_cancelled = False
+
+                        async for event in self.adapter.stream_events(rife_prompt_id):
+                            if event.peak_vram_mb is not None:
+                                peak_vram_mb = max(peak_vram_mb or 0, event.peak_vram_mb)
+
+                            if self._is_cancelled(take_id):
+                                rife_cancelled = True
+                                break
+
+                            if event.kind == "stage":
+                                await self.hub.broadcast(
+                                    "job.progress",
+                                    {
+                                        "take_id": take_id,
+                                        "stage": "interpolating_rife",
+                                        "step": event.step,
+                                        "total_steps": event.total_steps or 1,
+                                        "eta_sec": None,
+                                    },
+                                )
+                            elif event.kind == "progress":
+                                effective_total = event.total_steps or 1
+                                rife_eta_sec: float | None = None
+                                if event.step > 0 and effective_total > 0:
+                                    elapsed_rife = max(0.0, time.monotonic() - rife_started_at)
+                                    sec_per_step = elapsed_rife / event.step
+                                    remaining_steps = max(0, effective_total - event.step)
+                                    rife_eta_sec = round(sec_per_step * remaining_steps, 1)
+                                await self.hub.broadcast(
+                                    "job.progress",
+                                    {
+                                        "take_id": take_id,
+                                        "stage": "interpolating_rife",
+                                        "step": event.step,
+                                        "total_steps": effective_total,
+                                        "eta_sec": rife_eta_sec,
+                                    },
+                                )
+                            elif event.kind == "completed":
+                                rife_output_ref = event.output_ref
+                                break
+                            elif event.kind == "error":
+                                if event.error_code == "CANCELLED" or self._is_cancelled(take_id):
+                                    rife_cancelled = True
+                                    break
+                                msg = (
+                                    event.error_message
+                                    or "RIFE frame interpolation reported an error."
+                                )
+                                if event.error_code == "CUDA_OOM" or "out of memory" in msg.lower():
+                                    rife_oom_message = msg
+                                    break
+                                rife_error_message = msg
+                                break
+
+                        if rife_cancelled or self._is_cancelled(take_id):
+                            await self._finalize_cancelled(take_id, start_monotonic)
+                            return
+
+                        if rife_oom_message is not None:
+                            await self._handle_oom(
+                                take_id=take_id,
+                                tier=tier,
+                                resolved_params=resolved_params,
+                                error_message=rife_oom_message,
+                                start_monotonic=start_monotonic,
+                                peak_vram_mb=peak_vram_mb,
+                            )
+                            return
+
+                        if rife_error_message is not None:
+                            await self._mark_failed(
+                                take_id=take_id,
+                                error_code="INTERPOLATION_FAILED",
+                                error_message=rife_error_message,
+                                start_monotonic=start_monotonic,
+                                peak_vram_mb=peak_vram_mb,
+                            )
+                            return
+
+                        if rife_output_ref is None:
+                            await self._mark_failed(
+                                take_id=take_id,
+                                error_code="INTERPOLATION_FAILED",
+                                error_message=(
+                                    "RIFE completed without returning an interpolated video."
+                                ),
+                                start_monotonic=start_monotonic,
+                                peak_vram_mb=peak_vram_mb,
+                            )
+                            return
+
+                        await self.adapter.fetch_output(rife_output_ref, rife_raw_path)
+                        try:
+                            await self.adapter.free_memory(unload_models=True)
+                            self._eviction_count += 1
+                            self._last_model_signature = None
+                        except (RigSlateError, RuntimeError, OSError):
+                            logger.warning(
+                                "Failed to flush RIFE VRAM after frame interpolation",
+                                extra={"take_id": take_id},
+                            )
+
+                        if self._is_cancelled(take_id):
+                            await self._finalize_cancelled(take_id, start_monotonic)
+                            return
+
+                        # RIFE outputs video-only; re-mux original synchronized audio when present.
+                        rife_for_snap = rife_raw_path
+                        if pre_rife_has_audio:
+                            await mux_video_and_audio_atomic(
+                                rife_raw_path,
+                                pre_rife_path,
+                                rife_remuxed_path,
+                            )
+                            post_rife_av = await probe_av_sync(rife_remuxed_path)
+                            if not post_rife_av.get("has_audio"):
+                                raise RigSlateError(
+                                    "Audio track was not preserved after RIFE interpolation remux.",
+                                    error_code="INTERPOLATION_AUDIO_LOST",
+                                    status_code=500,
+                                    primary_action="Retry Render",
+                                )
+                            rife_for_snap = rife_remuxed_path
+
+                        await resample_video_fps_atomic(
+                            rife_for_snap,
+                            rife_snapped_path,
+                            interpolate_fps,
+                        )
+                        source_for_postpass = rife_snapped_path
+                        rife_applied = True
+                        resolved_params["rife_applied"] = True
+                        resolved_params["rife_workflow_hash"] = compiled_rife.workflow_hash
+                        resolved_params["rife_multiplier"] = int(
+                            compiled_rife.resolved_params["multiplier"]
+                        )
+                        resolved_params["rife_target_fps"] = interpolate_fps
+                        resolved_params["output_fps"] = interpolate_fps
+
                 graph_has_upscaler = any(
                     isinstance(node, dict) and node.get("class_type") == "ImageUpscaleWithModel"
                     for node in graph.values()
@@ -2394,7 +2625,7 @@ class RenderQueueWorker:
                 skip_ffmpeg_upscale = seedvr2_applied or (
                     self.adapter.engine_id != "mock" and upscale_2x and graph_has_upscaler
                 )
-                skip_ffmpeg_interpolate = (
+                skip_ffmpeg_interpolate = rife_applied or (
                     self.adapter.engine_id != "mock" and interpolate_fps > 0 and graph_has_rife
                 )
                 if upscale_2x and not skip_ffmpeg_upscale:
@@ -2447,6 +2678,9 @@ class RenderQueueWorker:
                 await asyncio.to_thread(_unlink_if_exists_sync, muxed_mp4_path)
                 await asyncio.to_thread(_unlink_if_exists_sync, seedvr2_raw_path)
                 await asyncio.to_thread(_unlink_if_exists_sync, seedvr2_remuxed_path)
+                await asyncio.to_thread(_unlink_if_exists_sync, rife_raw_path)
+                await asyncio.to_thread(_unlink_if_exists_sync, rife_remuxed_path)
+                await asyncio.to_thread(_unlink_if_exists_sync, rife_snapped_path)
 
             resolved_params["has_audio"] = has_audio
             resolved_params["audio_mode"] = audio_mode
@@ -2485,6 +2719,10 @@ class RenderQueueWorker:
                 "output_resolution": resolved_params.get("output_resolution"),
                 "upscale_engine": resolved_params.get("upscale_engine"),
                 "seedvr2_applied": bool(resolved_params.get("seedvr2_applied", False)),
+                "rife_applied": bool(resolved_params.get("rife_applied", False)),
+                "rife_workflow_hash": resolved_params.get("rife_workflow_hash"),
+                "rife_multiplier": resolved_params.get("rife_multiplier"),
+                "rife_target_fps": resolved_params.get("rife_target_fps"),
                 "upscale_2x": upscale_2x,
                 "interpolate_fps": interpolate_fps,
                 "chain_group_id": take.get("chain_group_id"),

@@ -31,7 +31,7 @@ from rigslate_server.api import (
     shots_router,
     start_frame_router,
     system_router,
-    timeline_router,
+    timeline,
     ws_router,
 )
 from rigslate_server.api.deps import AppState
@@ -344,7 +344,8 @@ def create_app(
     application.include_router(audio.router)
     application.include_router(director.router)
     application.include_router(films.router)
-    application.include_router(timeline_router)
+    application.include_router(timeline.router)
+    application.include_router(timeline.luts_router)
     application.include_router(queue_router)
     application.include_router(media_router)
     application.include_router(ws_router)

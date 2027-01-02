@@ -1,0 +1,55 @@
+{
+  "1": {
+    "class_type": "VHS_LoadVideo",
+    "inputs": {
+      "video": "input_clip.mp4",
+      "force_rate": 0,
+      "custom_width": 0,
+      "custom_height": 0,
+      "frame_load_cap": 0,
+      "skip_first_frames": 0,
+      "select_every_nth": 1
+    },
+    "_meta": {
+      "title": "Load Input Video Clip"
+    }
+  },
+  "2": {
+    "class_type": "FrameInterpolationModelLoader",
+    "inputs": {
+      "model_name": "rife_v4.26.safetensors"
+    },
+    "_meta": {
+      "title": "Load Practical-RIFE v4.26 Model"
+    }
+  },
+  "3": {
+    "class_type": "FrameInterpolate",
+    "inputs": {
+      "model": ["2", 0],
+      "images": ["1", 0],
+      "multiplier": 2
+    },
+    "_meta": {
+      "title": "Interpolate Video Frames (Practical-RIFE)"
+    }
+  },
+  "4": {
+    "class_type": "VHS_VideoCombine",
+    "inputs": {
+      "images": ["3", 0],
+      "frame_rate": 32,
+      "loop_count": 0,
+      "filename_prefix": "rigslate_rife",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 18,
+      "save_metadata": true,
+      "pingpong": false,
+      "save_output": true
+    },
+    "_meta": {
+      "title": "Combine Interpolated Video Frames (MP4)"
+    }
+  }
+}

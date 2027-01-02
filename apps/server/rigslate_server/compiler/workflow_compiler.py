@@ -26,6 +26,7 @@ LTX_TEMPLATE_NAME = "ltx_i2v_fast.json"
 MMAUDIO_TEMPLATE_NAME = "mmaudio_v2a.json"
 ACESTEP15_TEMPLATE_NAME = "music_acestep15.json"
 SEEDVR2_TEMPLATE_NAME = "upscale_seedvr2.json"
+RIFE_TEMPLATE_NAME = "interpolate_rife.json"
 UNI3C_TEMPLATE_NAME = "uni3c_3dcam.json"
 RECAMMASTER_TEMPLATE_NAME = "recammaster_v2v.json"
 FLUX_STARTFRAME_TEMPLATE = "startframe_flux_schnell.json"
@@ -1967,6 +1968,7 @@ class WorkflowCompiler:
     MMAUDIO_TEMPLATE_NAME: ClassVar[str] = MMAUDIO_TEMPLATE_NAME
     ACESTEP15_TEMPLATE_NAME: ClassVar[str] = ACESTEP15_TEMPLATE_NAME
     SEEDVR2_TEMPLATE_NAME: ClassVar[str] = SEEDVR2_TEMPLATE_NAME
+    RIFE_TEMPLATE_NAME: ClassVar[str] = RIFE_TEMPLATE_NAME
     UNI3C_TEMPLATE_NAME: ClassVar[str] = UNI3C_TEMPLATE_NAME
     RECAMMASTER_TEMPLATE_NAME: ClassVar[str] = RECAMMASTER_TEMPLATE_NAME
     FLUX_STARTFRAME_TEMPLATE: ClassVar[str] = FLUX_STARTFRAME_TEMPLATE
@@ -2065,6 +2067,7 @@ class WorkflowCompiler:
         start_frame_name: str | None,
         source_video_filename: str | None = None,
         use_ltx_camera_lora: bool = True,
+        inject_inline_rife: bool = True,
     ) -> CompiledWorkflow:
         """Compile a shot, camera preset, and hardware tier into a video ComfyUI graph."""
         spec = _TIER_SPECS.get(tier)
@@ -2174,6 +2177,7 @@ class WorkflowCompiler:
         simulate_oom = bool(params.get("simulate_oom", False))
         upscale_2x = bool(params.get("upscale_2x", False))
         interpolate_fps = _parse_interpolate_fps(params.get("interpolate_fps", 0))
+        inline_interpolate_fps = interpolate_fps if inject_inline_rife else 0
         (
             audio_mode,
             audio_prompt,
@@ -2214,7 +2218,7 @@ class WorkflowCompiler:
                 tiled_vae_decode=tiled_vae_decode,
                 tiled_vae_encode=tiled_vae_encode,
                 upscale_2x=upscale_2x,
-                interpolate_fps=interpolate_fps,
+                interpolate_fps=inline_interpolate_fps,
                 audio_mode=audio_mode,
                 audio_prompt=audio_prompt,
                 audio_negative_prompt=audio_negative_prompt,
@@ -2227,6 +2231,7 @@ class WorkflowCompiler:
                 compiled_wan21,
                 output_resolution=output_resolution,
                 upscale_engine=upscale_engine,
+                requested_interpolate_fps=interpolate_fps,
             )
 
         if engine_backend == "ltx_i2v":
@@ -2258,7 +2263,7 @@ class WorkflowCompiler:
                 tiled_vae_decode=tiled_vae_decode,
                 tiled_vae_encode=tiled_vae_encode,
                 upscale_2x=upscale_2x,
-                interpolate_fps=interpolate_fps,
+                interpolate_fps=inline_interpolate_fps,
                 audio_mode=audio_mode,
                 audio_prompt=audio_prompt,
                 audio_negative_prompt=audio_negative_prompt,
@@ -2272,6 +2277,7 @@ class WorkflowCompiler:
                 compiled_ltx,
                 output_resolution=output_resolution,
                 upscale_engine=upscale_engine,
+                requested_interpolate_fps=interpolate_fps,
             )
 
         if engine_backend == "uni3c_3dcam":
@@ -2301,7 +2307,7 @@ class WorkflowCompiler:
                 tiled_vae_decode=tiled_vae_decode,
                 tiled_vae_encode=tiled_vae_encode,
                 upscale_2x=upscale_2x,
-                interpolate_fps=interpolate_fps,
+                interpolate_fps=inline_interpolate_fps,
                 audio_mode=audio_mode,
                 audio_prompt=audio_prompt,
                 audio_negative_prompt=audio_negative_prompt,
@@ -2314,6 +2320,7 @@ class WorkflowCompiler:
                 compiled_uni3c,
                 output_resolution=output_resolution,
                 upscale_engine=upscale_engine,
+                requested_interpolate_fps=interpolate_fps,
             )
 
         if engine_backend == "recammaster_v2v":
@@ -2344,7 +2351,7 @@ class WorkflowCompiler:
                 tiled_vae_decode=tiled_vae_decode,
                 tiled_vae_encode=tiled_vae_encode,
                 upscale_2x=upscale_2x,
-                interpolate_fps=interpolate_fps,
+                interpolate_fps=inline_interpolate_fps,
                 audio_mode=audio_mode,
                 audio_prompt=audio_prompt,
                 audio_negative_prompt=audio_negative_prompt,
@@ -2357,6 +2364,7 @@ class WorkflowCompiler:
                 compiled_recam,
                 output_resolution=output_resolution,
                 upscale_engine=upscale_engine,
+                requested_interpolate_fps=interpolate_fps,
             )
 
         use_distill_lora, steps, cfg = _resolve_sampling_config(spec, quality_mode)
@@ -2647,7 +2655,7 @@ class WorkflowCompiler:
             combine_node_id="13",
             base_fps=fps,
             upscale_2x=upscale_2x,
-            interpolate_fps=interpolate_fps,
+            interpolate_fps=inline_interpolate_fps,
             required_model_ids=required_model_ids,
         )
         output_width = width * 2 if upscale_2x else width
@@ -2670,7 +2678,7 @@ class WorkflowCompiler:
         model_signature = _append_post_render_signature(
             base_signature,
             upscale_2x=upscale_2x,
-            interpolate_fps=interpolate_fps,
+            interpolate_fps=inline_interpolate_fps,
         )
 
         workflow_hash = _compute_workflow_hash(graph)
@@ -2789,6 +2797,7 @@ class WorkflowCompiler:
             compiled_wan22,
             output_resolution=output_resolution,
             upscale_engine=upscale_engine,
+            requested_interpolate_fps=interpolate_fps,
         )
 
     @staticmethod
@@ -2797,13 +2806,18 @@ class WorkflowCompiler:
         *,
         output_resolution: OutputResolution | None,
         upscale_engine: UpscaleEngine,
+        requested_interpolate_fps: int | None = None,
     ) -> CompiledWorkflow:
         meta = compiled.graph.get("_meta")
         if isinstance(meta, dict):
             meta["output_resolution"] = output_resolution
             meta["upscale_engine"] = upscale_engine
+            if requested_interpolate_fps is not None:
+                meta["interpolate_fps"] = requested_interpolate_fps
         compiled.resolved_params["output_resolution"] = output_resolution
         compiled.resolved_params["upscale_engine"] = upscale_engine
+        if requested_interpolate_fps is not None:
+            compiled.resolved_params["interpolate_fps"] = requested_interpolate_fps
         return compiled
 
     def _compile_wan21_i2v(
@@ -4914,6 +4928,163 @@ class WorkflowCompiler:
             simulate_oom=simulate_oom,
         )
 
+    def compile_rife_interpolation(
+        self,
+        *,
+        video_filename: str,
+        source_fps: float = 16.0,
+        target_fps: Literal[24, 48, 60] = 24,
+        filename_prefix: str = "rigslate_rife",
+        width: int | None = None,
+        height: int | None = None,
+        simulate_oom: bool = False,
+    ) -> CompiledWorkflow:
+        """Compile a Practical-RIFE v4.26 native ComfyUI Core frame interpolation graph."""
+        if not isinstance(video_filename, str):
+            raise RequestValidationError("Video filename must be a string.")
+        cleaned_video = _validate_media_filename(video_filename, field_label="Video filename")
+
+        if not isinstance(filename_prefix, str):
+            raise RequestValidationError("Filename prefix must be a string.")
+        cleaned_prefix = _validate_media_filename(
+            filename_prefix,
+            field_label="Filename prefix",
+        )
+
+        if (
+            isinstance(source_fps, bool)
+            or not isinstance(source_fps, (int, float))
+            or not math.isfinite(float(source_fps))
+            or float(source_fps) <= 0.0
+        ):
+            raise RequestValidationError(
+                f"RIFE source_fps must be a positive finite number (got {source_fps!r})."
+            )
+        resolved_source_fps = float(source_fps)
+
+        if (
+            isinstance(target_fps, bool)
+            or not isinstance(target_fps, int)
+            or target_fps not in VALID_INTERPOLATE_FPS
+        ):
+            raise RequestValidationError(
+                f"Unsupported RIFE target_fps: {target_fps!r}. Expected 24, 48, or 60."
+            )
+
+        resolved_width: int | None = None
+        if width is not None:
+            if isinstance(width, bool) or not isinstance(width, int) or width <= 0:
+                raise RequestValidationError("RIFE width must be a positive integer when provided.")
+            resolved_width = width
+
+        resolved_height: int | None = None
+        if height is not None:
+            if isinstance(height, bool) or not isinstance(height, int) or height <= 0:
+                raise RequestValidationError(
+                    "RIFE height must be a positive integer when provided."
+                )
+            resolved_height = height
+
+        multiplier = max(2, min(4, math.ceil(target_fps / resolved_source_fps)))
+        raw_output_fps = round(resolved_source_fps * multiplier, 3)
+        output_fps: int | float = (
+            int(raw_output_fps) if raw_output_fps.is_integer() else raw_output_fps
+        )
+
+        graph = self._load_template(RIFE_TEMPLATE_NAME)
+        required_nodes = ("1", "2", "3", "4")
+        missing_nodes = [
+            node_id
+            for node_id in required_nodes
+            if not isinstance(graph.get(node_id), dict)
+            or not isinstance(graph[node_id].get("inputs"), dict)
+        ]
+        if missing_nodes:
+            raise RigSlateError(
+                f"Workflow template '{RIFE_TEMPLATE_NAME}' is missing required RIFE nodes: "
+                f"{', '.join(missing_nodes)}.",
+                error_code="INVALID_WORKFLOW_TEMPLATE",
+                status_code=500,
+                primary_action="Inspect Engine Workflow Templates",
+            )
+
+        graph["1"]["inputs"]["video"] = cleaned_video
+        graph["2"]["inputs"]["model_name"] = RIFE_MODEL_FILENAME
+        graph["3"]["inputs"]["multiplier"] = multiplier
+        graph["4"]["inputs"]["frame_rate"] = output_fps
+        graph["4"]["inputs"]["filename_prefix"] = cleaned_prefix
+
+        required_model_ids: list[str] = [RIFE_MODEL_ID]
+        model_signature = f"{RIFE_MODEL_ID}|{RIFE_MODEL_FILENAME}|m{multiplier}"
+        workflow_hash = _compute_workflow_hash(graph)
+
+        graph["_meta"] = {
+            "kind": "rife_interpolation",
+            "job_kind": "rife_interpolation",
+            "compiler_version": "1.0",
+            "template_name": RIFE_TEMPLATE_NAME,
+            "video_filename": cleaned_video,
+            "source_fps": resolved_source_fps,
+            "target_fps": target_fps,
+            "multiplier": multiplier,
+            "output_fps": output_fps,
+            "width": resolved_width,
+            "height": resolved_height,
+            "filename_prefix": cleaned_prefix,
+            "rife_model_id": RIFE_MODEL_ID,
+            "rife_model_filename": RIFE_MODEL_FILENAME,
+            "simulate_oom": simulate_oom,
+        }
+
+        resolved_params: dict[str, Any] = {
+            "kind": "rife_interpolation",
+            "job_kind": "rife_interpolation",
+            "template_name": RIFE_TEMPLATE_NAME,
+            "model_signature": model_signature,
+            "required_model_ids": list(required_model_ids),
+            "video_filename": cleaned_video,
+            "source_fps": resolved_source_fps,
+            "target_fps": target_fps,
+            "multiplier": multiplier,
+            "output_fps": output_fps,
+            "width": resolved_width,
+            "height": resolved_height,
+            "filename_prefix": cleaned_prefix,
+            "rife_model_id": RIFE_MODEL_ID,
+            "rife_model_filename": RIFE_MODEL_FILENAME,
+            "simulate_oom": simulate_oom,
+        }
+
+        return CompiledWorkflow(
+            template_name=RIFE_TEMPLATE_NAME,
+            graph=graph,
+            workflow_hash=workflow_hash,
+            resolved_params=resolved_params,
+            required_model_ids=required_model_ids,
+            model_signature=model_signature,
+        )
+
+    def compile_rife_interpolation_workflow(
+        self,
+        video_filename: str,
+        source_fps: float = 16.0,
+        target_fps: Literal[24, 48, 60] = 24,
+        filename_prefix: str = "rigslate_rife",
+        width: int | None = None,
+        height: int | None = None,
+        simulate_oom: bool = False,
+    ) -> CompiledWorkflow:
+        """Alias delegating to compile_rife_interpolation with positional or keyword args."""
+        return self.compile_rife_interpolation(
+            video_filename=video_filename,
+            source_fps=source_fps,
+            target_fps=target_fps,
+            filename_prefix=filename_prefix,
+            width=width,
+            height=height,
+            simulate_oom=simulate_oom,
+        )
+
     def compile_start_frame(
         self,
         *,
@@ -5288,5 +5459,33 @@ def compile_seedvr2_upscale_workflow(
         seed=seed,
         upscale_engine=upscale_engine,
         filename_prefix=filename_prefix,
+        simulate_oom=simulate_oom,
+    )
+
+
+def compile_rife_interpolation_workflow(
+    video_filename: str,
+    source_fps: float = 16.0,
+    target_fps: Literal[24, 48, 60] = 24,
+    filename_prefix: str = "rigslate_rife",
+    workflows_dir: Path | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    simulate_oom: bool = False,
+) -> CompiledWorkflow:
+    """Compile a Practical-RIFE v4.26 frame interpolation workflow."""
+    resolved_dir = (
+        Path(workflows_dir)
+        if workflows_dir is not None
+        else resolve_repo_root() / "engine" / "workflows"
+    )
+    compiler = WorkflowCompiler(resolved_dir)
+    return compiler.compile_rife_interpolation(
+        video_filename=video_filename,
+        source_fps=source_fps,
+        target_fps=target_fps,
+        filename_prefix=filename_prefix,
+        width=width,
+        height=height,
         simulate_oom=simulate_oom,
     )

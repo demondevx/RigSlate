@@ -62,6 +62,17 @@ FilmJobStatus = Literal[
     "cancelled",
 ]
 FilmLengthPreset = Literal[10, 30, 60, 180]
+LutPreset = Literal[
+    "none",
+    "kodak_2383",
+    "teal_orange",
+    "dark_fantasy_cold",
+    "anime_vivid",
+    "cinema_noir",
+]
+VideoTransitionType = Literal["cut", "dissolve", "dip_to_black", "whip"]
+DeliveryAspect = Literal["source", "16:9", "2.39:1", "9:16"]
+FramingMode = Literal["cover", "contain"]
 
 
 class CameraKeyframeIn(BaseModel):
@@ -509,6 +520,13 @@ class MusicGenerateOut(BaseModel):
     model_used: str
 
 
+class LutPresetOut(BaseModel):
+    id: LutPreset
+    name: str
+    description: str
+    available: bool
+
+
 class TimelineClipIn(BaseModel):
     shot_id: str = Field(min_length=1, max_length=64)
     take_id: str = Field(min_length=1, max_length=64)
@@ -532,6 +550,16 @@ class TimelineExportRequest(BaseModel):
     target_lufs: float = Field(default=-16.0, ge=-24.0, le=-12.0)
     subtitle_srt: str | None = None
     burn_subtitles: bool = False
+    lut_preset: LutPreset = "none"
+    transition_type: VideoTransitionType = "cut"
+    transition_ms: int = Field(default=0, ge=0, le=1000)
+    opening_title: str | None = Field(default=None, max_length=120)
+    opening_subtitle: str | None = Field(default=None, max_length=180)
+    opening_title_sec: float = Field(default=2.5, ge=1.0, le=6.0)
+    end_credits: str | None = Field(default=None, max_length=320)
+    end_credits_sec: float = Field(default=3.0, ge=1.0, le=8.0)
+    delivery_aspect: DeliveryAspect = "source"
+    framing_mode: FramingMode = "cover"
 
 
 class TimelineExportOut(BaseModel):
@@ -553,6 +581,13 @@ class TimelineExportOut(BaseModel):
     has_music: bool = False
     ducking_applied: bool = False
     subtitles_burned: bool = False
+    lut_preset: LutPreset = "none"
+    transition_type: VideoTransitionType = "cut"
+    transition_ms: int = 0
+    has_opening_title: bool = False
+    has_end_credits: bool = False
+    delivery_aspect: DeliveryAspect = "source"
+    framing_mode: FramingMode = "cover"
 
 
 class TimelineShotSummaryOut(BaseModel):

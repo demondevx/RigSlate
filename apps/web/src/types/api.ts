@@ -646,6 +646,27 @@ export interface MusicGenerateResponse {
   model_used: string;
 }
 
+export type LutPreset =
+  | "none"
+  | "kodak_2383"
+  | "teal_orange"
+  | "dark_fantasy_cold"
+  | "anime_vivid"
+  | "cinema_noir";
+
+export type VideoTransitionType = "cut" | "dissolve" | "dip_to_black" | "whip";
+
+export type DeliveryAspect = "source" | "16:9" | "2.39:1" | "9:16";
+
+export type FramingMode = "cover" | "contain";
+
+export interface LutPresetInfo {
+  id: LutPreset;
+  name: string;
+  description: string;
+  available: boolean;
+}
+
 export interface TimelineClipInput {
   shot_id: string;
   take_id: string;
@@ -669,6 +690,16 @@ export interface TimelineExportRequest {
   target_lufs?: number;
   subtitle_srt?: string | null;
   burn_subtitles?: boolean;
+  lut_preset?: LutPreset;
+  transition_type?: VideoTransitionType;
+  transition_ms?: number;
+  opening_title?: string | null;
+  opening_subtitle?: string | null;
+  opening_title_sec?: number;
+  end_credits?: string | null;
+  end_credits_sec?: number;
+  delivery_aspect?: DeliveryAspect;
+  framing_mode?: FramingMode;
 }
 
 export interface TimelineExportResponse {
@@ -689,6 +720,13 @@ export interface TimelineExportResponse {
   has_music?: boolean;
   ducking_applied?: boolean;
   subtitles_burned?: boolean;
+  lut_preset?: LutPreset;
+  transition_type?: VideoTransitionType;
+  transition_ms?: number;
+  has_opening_title?: boolean;
+  has_end_credits?: boolean;
+  delivery_aspect?: DeliveryAspect;
+  framing_mode?: FramingMode;
   download_url: string;
 }
 

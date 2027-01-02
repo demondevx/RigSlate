@@ -452,6 +452,20 @@
         "SaveAudio"
       ],
       "optional_nodes": []
+    },
+    "interpolate_rife.json": {
+      "engine_backend": "interpolate_rife",
+      "description": "Optical-flow temporal frame interpolation using ComfyUI native core Practical-RIFE v4.26 nodes.",
+      "required_custom_nodes": [
+        "ComfyUI-VideoHelperSuite"
+      ],
+      "required_nodes": [
+        "VHS_LoadVideo",
+        "FrameInterpolationModelLoader",
+        "FrameInterpolate",
+        "VHS_VideoCombine"
+      ],
+      "optional_nodes": []
     }
   }
 }

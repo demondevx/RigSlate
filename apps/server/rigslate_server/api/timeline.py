@@ -8,7 +8,7 @@ import re
 import unicodedata
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from fastapi import APIRouter, Depends, status
 
@@ -25,28 +25,84 @@ from rigslate_server.media.ffmpeg import (
     TimelineClipSpec,
     compute_sha256,
     export_rough_cut_reel,
+    resolve_delivery_dimensions,
     resolve_dimensions,
     snap_to_stride,
     write_sidecar_json,
 )
+from rigslate_server.media.luts import list_lut_presets
 from rigslate_server.schemas import (
     AssetOut,
+    DeliveryAspect,
+    FramingMode,
+    LutPreset,
+    LutPresetOut,
     ShotOut,
     ShotReorderRequest,
     TimelineExportOut,
     TimelineExportRequest,
     TimelineShotSummaryOut,
     TimelineStateOut,
+    VideoTransitionType,
 )
 from rigslate_server.security import assert_within_root, sanitize_filename
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/projects", tags=["timeline"])
+luts_router = APIRouter(prefix="/api/v1/timeline", tags=["timeline"])
 
 _TITLE_TOKEN_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _MAX_TITLE_SEGMENT_LENGTH = 48
 _TIMELINE_AUDIO_KINDS: frozenset[str] = frozenset({"voiceover", "music"})
+_HD_1080P_DIMENSIONS: dict[str, tuple[int, int]] = {
+    "16:9": (1920, 1080),
+    "9:16": (1080, 1920),
+    "1:1": (1080, 1080),
+    "2.39:1": (1920, 804),
+}
+_VALID_LUT_PRESETS: tuple[LutPreset, ...] = (
+    "none",
+    "kodak_2383",
+    "teal_orange",
+    "dark_fantasy_cold",
+    "anime_vivid",
+    "cinema_noir",
+)
+_VALID_TRANSITION_TYPES: tuple[VideoTransitionType, ...] = (
+    "cut",
+    "dissolve",
+    "dip_to_black",
+    "whip",
+)
+_VALID_DELIVERY_ASPECTS: tuple[DeliveryAspect, ...] = (
+    "source",
+    "16:9",
+    "2.39:1",
+    "9:16",
+)
+_VALID_FRAMING_MODES: tuple[FramingMode, ...] = ("cover", "contain")
+
+_LiteralT = TypeVar("_LiteralT", bound=str)
+
+
+def _coerce_literal(
+    raw: object,
+    allowed: tuple[_LiteralT, ...],
+    fallback: _LiteralT,
+) -> _LiteralT:
+    if isinstance(raw, str):
+        for item in allowed:
+            if raw == item:
+                return item
+    return fallback
+
+
+def _clean_optional_text(raw: str | None) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    return cleaned or None
 
 
 def _resolve_root_sync(raw_project_root: str) -> Path:
@@ -88,6 +144,12 @@ def _sanitize_export_title(raw_title: str) -> str:
     cleaned = _TITLE_TOKEN_RE.sub("_", ascii_title.strip()).strip("_-")
     trimmed = cleaned[:_MAX_TITLE_SEGMENT_LENGTH].rstrip("_-")
     return trimmed or "rough_cut"
+
+
+@luts_router.get("/luts", response_model=list[LutPresetOut])
+async def get_timeline_luts() -> list[LutPresetOut]:
+    raw_presets = await asyncio.to_thread(list_lut_presets)
+    return [LutPresetOut.model_validate(item) for item in raw_presets]
 
 
 @router.get("/{project_id}/timeline", response_model=TimelineStateOut)
@@ -205,6 +267,8 @@ async def export_project_timeline(
 
     clip_specs: list[TimelineClipSpec] = []
     clip_manifest: list[dict[str, Any]] = []
+    clip_widths: list[int] = []
+    clip_heights: list[int] = []
 
     for clip in payload.clips:
         shot = await state.repo.get_shot(clip.shot_id, project_id=project_id)
@@ -239,6 +303,13 @@ async def export_project_timeline(
                 f"Rendered video file for take '{clip.take_id}' was not found on disk."
             )
 
+        raw_asset_w = take_asset.get("width")
+        raw_asset_h = take_asset.get("height")
+        if isinstance(raw_asset_w, int) and not isinstance(raw_asset_w, bool) and raw_asset_w > 0:
+            clip_widths.append(raw_asset_w)
+        if isinstance(raw_asset_h, int) and not isinstance(raw_asset_h, bool) and raw_asset_h > 0:
+            clip_heights.append(raw_asset_h)
+
         clip_specs.append(
             TimelineClipSpec(
                 source_path=source_path,
@@ -272,15 +343,24 @@ async def export_project_timeline(
         expected_kind="music",
     )
 
-    subtitle_srt_text = (
-        payload.subtitle_srt.strip()
-        if isinstance(payload.subtitle_srt, str) and payload.subtitle_srt.strip()
-        else None
-    )
+    subtitle_srt_text = _clean_optional_text(payload.subtitle_srt)
+    opening_title = _clean_optional_text(payload.opening_title)
+    opening_subtitle = _clean_optional_text(payload.opening_subtitle)
+    end_credits = _clean_optional_text(payload.end_credits)
 
-    base_w, base_h = resolve_dimensions(str(project["default_aspect_ratio"]), "tier_std_16g")
-    target_w = snap_to_stride(base_w, 16)
-    target_h = snap_to_stride(base_h, 16)
+    default_aspect = str(project["default_aspect_ratio"])
+    if max(clip_widths, default=0) >= 1920 or max(clip_heights, default=0) >= 1920:
+        fallback_w, fallback_h = _HD_1080P_DIMENSIONS.get(default_aspect, (1920, 1080))
+    else:
+        base_w, base_h = resolve_dimensions(default_aspect, "tier_std_16g")
+        fallback_w = snap_to_stride(base_w, 16)
+        fallback_h = snap_to_stride(base_h, 16)
+
+    target_w, target_h = resolve_delivery_dimensions(
+        payload.delivery_aspect,
+        fallback_w,
+        fallback_h,
+    )
 
     safe_title = _sanitize_export_title(payload.title)
     short_uuid = uuid.uuid4().hex[:8]
@@ -311,6 +391,16 @@ async def export_project_timeline(
             subtitle_srt_text=subtitle_srt_text,
             srt_output_path=srt_output_path if subtitle_srt_text is not None else None,
             burn_subtitles=bool(payload.burn_subtitles and subtitle_srt_text is not None),
+            lut_preset=payload.lut_preset,
+            transition_type=payload.transition_type,
+            transition_ms=payload.transition_ms,
+            opening_title=opening_title,
+            opening_subtitle=opening_subtitle,
+            opening_title_sec=payload.opening_title_sec,
+            end_credits=end_credits,
+            end_credits_sec=payload.end_credits_sec,
+            delivery_aspect=payload.delivery_aspect,
+            framing_mode=payload.framing_mode,
         )
 
         asset_id = f"asset_{uuid.uuid4().hex[:12]}"
@@ -343,6 +433,36 @@ async def export_project_timeline(
         has_music = bool(reel_info.get("has_music", music_path is not None))
         ducking_applied = bool(reel_info.get("ducking_applied", False))
         subtitles_burned = bool(reel_info.get("subtitles_burned", False))
+        out_lut_preset = _coerce_literal(
+            reel_info.get("lut_preset"),
+            _VALID_LUT_PRESETS,
+            payload.lut_preset,
+        )
+        lut_applied = bool(reel_info.get("lut_applied", False))
+        out_transition_type = _coerce_literal(
+            reel_info.get("transition_type"),
+            _VALID_TRANSITION_TYPES,
+            payload.transition_type,
+        )
+        raw_transition_ms = reel_info.get("transition_ms")
+        out_transition_ms = (
+            int(raw_transition_ms)
+            if isinstance(raw_transition_ms, (int, float))
+            and not isinstance(raw_transition_ms, bool)
+            else payload.transition_ms
+        )
+        has_opening_title = bool(reel_info.get("has_opening_title", opening_title is not None))
+        has_end_credits = bool(reel_info.get("has_end_credits", end_credits is not None))
+        out_delivery_aspect = _coerce_literal(
+            reel_info.get("delivery_aspect"),
+            _VALID_DELIVERY_ASPECTS,
+            payload.delivery_aspect,
+        )
+        out_framing_mode = _coerce_literal(
+            reel_info.get("framing_mode"),
+            _VALID_FRAMING_MODES,
+            payload.framing_mode,
+        )
 
         raw_srt_path = reel_info.get("srt_path")
         candidate_srt: Path | None = None
@@ -396,6 +516,19 @@ async def export_project_timeline(
             "ducking_applied": ducking_applied,
             "subtitles_burned": subtitles_burned,
             "srt_rel_path": srt_rel_path,
+            "lut_preset": out_lut_preset,
+            "lut_applied": lut_applied,
+            "transition_type": out_transition_type,
+            "transition_ms": out_transition_ms,
+            "opening_title": opening_title,
+            "opening_subtitle": opening_subtitle,
+            "opening_title_sec": payload.opening_title_sec,
+            "end_credits": end_credits,
+            "end_credits_sec": payload.end_credits_sec,
+            "has_opening_title": has_opening_title,
+            "has_end_credits": has_end_credits,
+            "delivery_aspect": out_delivery_aspect,
+            "framing_mode": out_framing_mode,
             "clip_count": len(clip_specs),
             "clips": clip_manifest,
         }
@@ -453,4 +586,11 @@ async def export_project_timeline(
         has_music=has_music,
         ducking_applied=ducking_applied,
         subtitles_burned=subtitles_burned,
+        lut_preset=out_lut_preset,
+        transition_type=out_transition_type,
+        transition_ms=out_transition_ms,
+        has_opening_title=has_opening_title,
+        has_end_credits=has_end_credits,
+        delivery_aspect=out_delivery_aspect,
+        framing_mode=out_framing_mode,
     )

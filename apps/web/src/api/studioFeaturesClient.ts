@@ -8,11 +8,15 @@ import type {
   BatchRenderRequest,
   BatchRenderResponse,
   BatchRenderSkippedShot,
+  DeliveryAspect,
   DurationSec,
   EngineBackend,
+  FramingMode,
   HardwareTierId,
   InterpolateFps,
   LensMm,
+  LutPreset,
+  LutPresetInfo,
   QualityMode,
   Shot,
   ShotParams,
@@ -27,6 +31,7 @@ import type {
   TimelineExportResponse,
   TimelineShotSummary,
   TimelineState,
+  VideoTransitionType,
   VisualStyle,
 } from "../types/api";
 
@@ -83,6 +88,27 @@ const VISUAL_STYLES: readonly VisualStyle[] = [
   "cartoon_stylized",
   "custom_raw",
 ];
+const LUT_PRESETS: readonly LutPreset[] = [
+  "none",
+  "kodak_2383",
+  "teal_orange",
+  "dark_fantasy_cold",
+  "anime_vivid",
+  "cinema_noir",
+];
+const VIDEO_TRANSITION_TYPES: readonly VideoTransitionType[] = [
+  "cut",
+  "dissolve",
+  "dip_to_black",
+  "whip",
+];
+const DELIVERY_ASPECTS: readonly DeliveryAspect[] = [
+  "source",
+  "16:9",
+  "2.39:1",
+  "9:16",
+];
+const FRAMING_MODES: readonly FramingMode[] = ["cover", "contain"];
 const DEFAULT_AUDIO_NEGATIVE_PROMPT =
   "music, speech, static, buzzing, harsh noise, distortion, clipping, mismatched footsteps";
 
@@ -956,7 +982,89 @@ function decodeTimelineExportResponse(raw: unknown): TimelineExportResponse {
       "TimelineExportResponse",
     );
   }
+  if (obj["lut_preset"] !== undefined) {
+    result.lut_preset = readEnumWithDefault(
+      obj,
+      "lut_preset",
+      LUT_PRESETS,
+      "none",
+      "TimelineExportResponse",
+    );
+  }
+  if (obj["transition_type"] !== undefined) {
+    result.transition_type = readEnumWithDefault(
+      obj,
+      "transition_type",
+      VIDEO_TRANSITION_TYPES,
+      "cut",
+      "TimelineExportResponse",
+    );
+  }
+  if (obj["transition_ms"] !== undefined) {
+    result.transition_ms = readNumberWithDefault(
+      obj,
+      "transition_ms",
+      400,
+      "TimelineExportResponse",
+    );
+  }
+  if (obj["has_opening_title"] !== undefined) {
+    result.has_opening_title = readBooleanWithDefault(
+      obj,
+      "has_opening_title",
+      false,
+      "TimelineExportResponse",
+    );
+  }
+  if (obj["has_end_credits"] !== undefined) {
+    result.has_end_credits = readBooleanWithDefault(
+      obj,
+      "has_end_credits",
+      false,
+      "TimelineExportResponse",
+    );
+  }
+  if (obj["delivery_aspect"] !== undefined) {
+    result.delivery_aspect = readEnumWithDefault(
+      obj,
+      "delivery_aspect",
+      DELIVERY_ASPECTS,
+      "source",
+      "TimelineExportResponse",
+    );
+  }
+  if (obj["framing_mode"] !== undefined) {
+    result.framing_mode = readEnumWithDefault(
+      obj,
+      "framing_mode",
+      FRAMING_MODES,
+      "cover",
+      "TimelineExportResponse",
+    );
+  }
   return result;
+}
+
+function decodeLutPresetInfo(raw: unknown): LutPresetInfo {
+  const obj = requireRecord(raw, "LutPresetInfo");
+  return {
+    id: readEnum(obj, "id", LUT_PRESETS, "LutPresetInfo"),
+    name: readString(obj, "name", "LutPresetInfo"),
+    description: readStringWithDefault(obj, "description", "", "LutPresetInfo"),
+    available: readBooleanWithDefault(obj, "available", true, "LutPresetInfo"),
+  };
+}
+
+function decodeLutPresets(raw: unknown): LutPresetInfo[] {
+  if (isRecord(raw)) {
+    if (Array.isArray(raw["luts"])) {
+      return decodeArray(raw["luts"], decodeLutPresetInfo, "LutPresetInfo[]");
+    }
+    if (Array.isArray(raw["presets"])) {
+      return decodeArray(raw["presets"], decodeLutPresetInfo, "LutPresetInfo[]");
+    }
+  }
+  return decodeArray(raw, decodeLutPresetInfo, "LutPresetInfo[]");
 }
 
 function decodeTakeExtendResponse(raw: unknown): TakeExtendResponse {
@@ -1067,6 +1175,16 @@ export async function exportTimelineReel(
   );
 }
 
+export async function listLutPresets(
+  signal?: AbortSignal,
+): Promise<LutPresetInfo[]> {
+  return requestJson(
+    "/timeline/luts",
+    getRequestInit(signal),
+    decodeLutPresets,
+  );
+}
+
 export async function extendTake(
   takeId: string,
   payload: TakeExtendRequest = {},
@@ -1097,6 +1215,7 @@ export const studioFeaturesClient = {
   getProjectTimeline,
   reorderProjectShots,
   exportTimelineReel,
+  listLutPresets,
   extendTake,
   batchRenderProject,
 } as const;
