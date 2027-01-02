@@ -313,13 +313,13 @@ async def probe_hardware(
         if vram_total_mb <= 0:
             minimum_vram_warning = (
                 "No local CUDA GPU detected. Use Mock Mode to explore the studio "
-                "or connect a Remote / Colab GPU engine."
+                "or configure a Remote ComfyUI URL under Advanced Settings."
             )
         elif vram_total_mb < MINIMUM_LOCAL_VRAM_MB:
             minimum_vram_warning = (
                 f"Detected {gpu_name} ({vram_total_mb / 1024:.1f} GB VRAM) is below the 8 GB "
                 "local GPU floor. Local renders may be slow or hit CUDA_OOM; try Mock Mode "
-                "or connect a Remote / Colab GPU."
+                "or configure a Remote ComfyUI URL under Advanced Settings."
             )
         else:
             minimum_vram_warning = None

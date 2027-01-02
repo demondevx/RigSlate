@@ -507,8 +507,6 @@ async def generate_project_music(
                     diagnostic_detail=f"Missing checkpoints/{_ACESTEP_FILENAME}",
                 )
 
-            await state.adapter.free_memory(unload_models=True)
-
             compiled = state.compiler.compile_acestep_music_graph(
                 prompt=prompt,
                 duration_sec=payload.duration_sec,
@@ -520,34 +518,43 @@ async def generate_project_music(
                 filename_prefix=f"rigslate_music_{asset_id}",
             )
 
-            prompt_id = await state.adapter.submit(
-                compiled.graph,
-                client_id=f"rigslate-music-{asset_id}",
-            )
             output_ref: OutputRef | None = None
             oom_message: str | None = None
             engine_error_code: str | None = None
             engine_error_message: str | None = None
 
-            try:
-                async for event in state.adapter.stream_events(prompt_id):
-                    if event.kind == "completed":
-                        output_ref = event.output_ref
-                        break
-                    if event.kind == "error":
-                        msg = event.error_message or "Music generation failed in inference engine."
-                        if event.error_code == "CUDA_OOM" or "out of memory" in msg.lower():
-                            oom_message = msg
-                            break
-                        engine_error_code = event.error_code or "AUDIO_SYNTHESIS_FAILED"
-                        engine_error_message = msg
-                        break
-            except CudaOutOfMemoryError as exc:
-                oom_message = exc.message
+            async with state.worker.gpu_lock:
+                await state.adapter.free_memory(unload_models=True)
+                state.worker.mark_vram_evicted()
+                try:
+                    prompt_id = await state.adapter.submit(
+                        compiled.graph,
+                        client_id=f"rigslate-music-{asset_id}",
+                    )
+                    try:
+                        async for event in state.adapter.stream_events(prompt_id):
+                            if event.kind == "completed":
+                                output_ref = event.output_ref
+                                break
+                            if event.kind == "error":
+                                msg = (
+                                    event.error_message
+                                    or "Music generation failed in inference engine."
+                                )
+                                if event.error_code == "CUDA_OOM" or "out of memory" in msg.lower():
+                                    oom_message = msg
+                                    break
+                                engine_error_code = event.error_code or "AUDIO_SYNTHESIS_FAILED"
+                                engine_error_message = msg
+                                break
+                    except CudaOutOfMemoryError as exc:
+                        oom_message = exc.message
+                finally:
+                    with contextlib.suppress(RigSlateError, RuntimeError, OSError):
+                        await state.adapter.free_memory(unload_models=True)
+                    state.worker.mark_vram_evicted()
 
             if oom_message is not None:
-                with contextlib.suppress(RigSlateError, RuntimeError, OSError):
-                    await state.adapter.free_memory(unload_models=True)
                 raise CudaOutOfMemoryError(oom_message)
 
             if engine_error_code is not None:

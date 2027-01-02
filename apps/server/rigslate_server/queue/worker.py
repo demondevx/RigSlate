@@ -1161,6 +1161,16 @@ class RenderQueueWorker:
         self.last_reconciled_take_ids: list[str] = []
         self.last_reconciled_film_job_ids: list[str] = []
 
+    @property
+    def gpu_lock(self) -> asyncio.Lock:
+        """Return the single-GPU execution lock shared with auxiliary GPU endpoints."""
+        return self._gpu_lock
+
+    def mark_vram_evicted(self) -> None:
+        """Reset cached model signature and record an external VRAM flush."""
+        self._last_model_signature = None
+        self._eviction_count += 1
+
     def get_vram_guard_stats(self) -> dict[str, Any]:
         """Return single-GPU eviction and job completion telemetry counters."""
         return {
