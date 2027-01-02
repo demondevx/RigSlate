@@ -39,6 +39,9 @@ const ASSET_KINDS: readonly AssetKind[] = [
   "source_video",
   "rendered_take",
   "timeline_export",
+  "voiceover",
+  "music",
+  "subtitle",
 ];
 const TAKE_STATUSES: readonly TakeStatus[] = [
   "queued",
@@ -842,7 +845,7 @@ function decodeTimelineShotSummary(raw: unknown): TimelineShotSummary {
 
 function decodeTimelineState(raw: unknown): TimelineState {
   const obj = requireRecord(raw, "TimelineState");
-  return {
+  const result: TimelineState = {
     project_id: readString(obj, "project_id", "TimelineState"),
     default_aspect_ratio: readEnum(
       obj,
@@ -858,6 +861,14 @@ function decodeTimelineState(raw: unknown): TimelineState {
     ),
     exports: decodeOptionalArray(obj["exports"], decodeAsset, "TimelineState.exports"),
   };
+  if (obj["audio_assets"] !== undefined) {
+    result.audio_assets = decodeOptionalArray(
+      obj["audio_assets"],
+      decodeAsset,
+      "TimelineState.audio_assets",
+    );
+  }
+  return result;
 }
 
 function decodeTimelineExportResponse(raw: unknown): TimelineExportResponse {
@@ -906,6 +917,41 @@ function decodeTimelineExportResponse(raw: unknown): TimelineExportResponse {
     result.loudness_normalized = readBooleanWithDefault(
       obj,
       "loudness_normalized",
+      false,
+      "TimelineExportResponse",
+    );
+  }
+  if (obj["srt_url"] !== undefined) {
+    result.srt_url = readNullableString(obj, "srt_url", "TimelineExportResponse");
+  }
+  if (obj["has_voiceover"] !== undefined) {
+    result.has_voiceover = readBooleanWithDefault(
+      obj,
+      "has_voiceover",
+      false,
+      "TimelineExportResponse",
+    );
+  }
+  if (obj["has_music"] !== undefined) {
+    result.has_music = readBooleanWithDefault(
+      obj,
+      "has_music",
+      false,
+      "TimelineExportResponse",
+    );
+  }
+  if (obj["ducking_applied"] !== undefined) {
+    result.ducking_applied = readBooleanWithDefault(
+      obj,
+      "ducking_applied",
+      false,
+      "TimelineExportResponse",
+    );
+  }
+  if (obj["subtitles_burned"] !== undefined) {
+    result.subtitles_burned = readBooleanWithDefault(
+      obj,
+      "subtitles_burned",
       false,
       "TimelineExportResponse",
     );

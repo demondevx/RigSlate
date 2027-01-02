@@ -59,7 +59,21 @@
       "SaveAudio",
       "ImageScale",
       "UpscaleModelLoader",
-      "ImageUpscaleWithModel"
+      "ImageUpscaleWithModel",
+      "TextEncodeAceStepAudio1.5",
+      "EmptyAceStep1.5LatentAudio",
+      "ModelSamplingAuraFlow",
+      "ConditioningZeroOut",
+      "VAEDecodeAudio",
+      "LoadAudio",
+      "FrameInterpolationModelLoader",
+      "FrameInterpolate",
+      "WanFirstLastFrameToVideo",
+      "LTXVAddGuide",
+      "LTXVCropGuides",
+      "AudioEncoderLoader",
+      "AudioEncoderEncode",
+      "WanSoundImageToVideo"
     ]
   },
   "custom_nodes": [
@@ -420,6 +434,22 @@
         "VAEDecodeTiled",
         "SeedVR2PostProcessing",
         "VHS_VideoCombine"
+      ],
+      "optional_nodes": []
+    },
+    "music_acestep15.json": {
+      "engine_backend": "music_acestep15",
+      "description": "Original instrumental film score synthesis via ComfyUI native ACE-Step 1.5 Turbo AIO checkpoint with AuraFlow sampling and zeroed negative conditioning.",
+      "required_custom_nodes": [],
+      "required_nodes": [
+        "CheckpointLoaderSimple",
+        "ModelSamplingAuraFlow",
+        "TextEncodeAceStepAudio1.5",
+        "ConditioningZeroOut",
+        "EmptyAceStep1.5LatentAudio",
+        "KSampler",
+        "VAEDecodeAudio",
+        "SaveAudio"
       ],
       "optional_nodes": []
     }

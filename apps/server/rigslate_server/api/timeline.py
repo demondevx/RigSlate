@@ -46,6 +46,7 @@ router = APIRouter(prefix="/api/v1/projects", tags=["timeline"])
 
 _TITLE_TOKEN_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _MAX_TITLE_SEGMENT_LENGTH = 48
+_TIMELINE_AUDIO_KINDS: frozenset[str] = frozenset({"voiceover", "music"})
 
 
 def _resolve_root_sync(raw_project_root: str) -> Path:
@@ -57,12 +58,18 @@ def _resolve_contained_file_sync(project_root: Path, rel_path: str) -> tuple[Pat
     return resolved, resolved.is_file()
 
 
-def _prepare_export_paths_sync(project_root: Path, filename: str) -> tuple[Path, Path]:
+def _resolve_contained_path_sync(project_root: Path, candidate: Path) -> tuple[Path, bool]:
+    resolved = assert_within_root(candidate, project_root)
+    return resolved, resolved.is_file()
+
+
+def _prepare_export_paths_sync(project_root: Path, filename: str) -> tuple[Path, Path, Path]:
     exports_dir = assert_within_root(project_root / "exports", project_root)
     exports_dir.mkdir(parents=True, exist_ok=True)
     dest_mp4 = assert_within_root(exports_dir / filename, project_root)
     sidecar_path = assert_within_root(dest_mp4.with_suffix(".json"), project_root)
-    return dest_mp4, sidecar_path
+    srt_path = assert_within_root(dest_mp4.with_suffix(".srt"), project_root)
+    return dest_mp4, sidecar_path, srt_path
 
 
 def _stat_size_sync(path: Path) -> int:
@@ -94,11 +101,14 @@ async def get_project_timeline(
 
     assets_by_id: dict[str, AssetOut] = {}
     exports: list[AssetOut] = []
+    audio_assets: list[AssetOut] = []
     for asset_row in asset_rows:
         asset_out = format_asset_out(asset_row)
         assets_by_id[asset_out.id] = asset_out
         if asset_out.kind == "timeline_export":
             exports.append(asset_out)
+        elif asset_out.kind in _TIMELINE_AUDIO_KINDS:
+            audio_assets.append(asset_out)
 
     shot_summaries: list[TimelineShotSummaryOut] = []
     for shot_row in shot_rows:
@@ -135,7 +145,39 @@ async def get_project_timeline(
         default_fps=project.default_fps,
         shots=shot_summaries,
         exports=exports,
+        audio_assets=audio_assets,
     )
+
+
+async def _resolve_audio_stem_path(
+    state: AppState,
+    *,
+    project_id: str,
+    project_root: Path,
+    asset_id: str | None,
+    expected_kind: str,
+) -> tuple[str | None, Path | None]:
+    if asset_id is None:
+        return None, None
+    cleaned_id = asset_id.strip()
+    if not cleaned_id:
+        return None, None
+    audio_asset = await state.repo.get_asset(cleaned_id, project_id=project_id)
+    actual_kind = str(audio_asset["kind"])
+    if actual_kind != expected_kind:
+        raise RequestValidationError(
+            f"Asset '{cleaned_id}' has kind '{actual_kind}', expected '{expected_kind}'."
+        )
+    resolved_path, exists = await asyncio.to_thread(
+        _resolve_contained_file_sync,
+        project_root,
+        str(audio_asset["rel_path"]),
+    )
+    if not exists:
+        raise ResourceNotFoundError(
+            f"Audio file for {expected_kind} asset '{cleaned_id}' was not found on disk."
+        )
+    return cleaned_id, resolved_path
 
 
 @router.patch("/{project_id}/shots/reorder", response_model=list[ShotOut])
@@ -215,6 +257,27 @@ async def export_project_timeline(
             }
         )
 
+    voiceover_asset_id, voiceover_path = await _resolve_audio_stem_path(
+        state,
+        project_id=project_id,
+        project_root=project_root,
+        asset_id=payload.voiceover_asset_id,
+        expected_kind="voiceover",
+    )
+    music_asset_id, music_path = await _resolve_audio_stem_path(
+        state,
+        project_id=project_id,
+        project_root=project_root,
+        asset_id=payload.music_asset_id,
+        expected_kind="music",
+    )
+
+    subtitle_srt_text = (
+        payload.subtitle_srt.strip()
+        if isinstance(payload.subtitle_srt, str) and payload.subtitle_srt.strip()
+        else None
+    )
+
     base_w, base_h = resolve_dimensions(str(project["default_aspect_ratio"]), "tier_std_16g")
     target_w = snap_to_stride(base_w, 16)
     target_h = snap_to_stride(base_h, 16)
@@ -222,7 +285,7 @@ async def export_project_timeline(
     safe_title = _sanitize_export_title(payload.title)
     short_uuid = uuid.uuid4().hex[:8]
     filename = sanitize_filename(f"reel_{safe_title}_{short_uuid}.mp4")
-    dest_mp4, sidecar_path = await asyncio.to_thread(
+    dest_mp4, sidecar_path, srt_output_path = await asyncio.to_thread(
         _prepare_export_paths_sync,
         project_root,
         filename,
@@ -239,6 +302,15 @@ async def export_project_timeline(
             preserve_clip_audio=payload.preserve_clip_audio,
             audio_crossfade_ms=payload.audio_crossfade_ms,
             normalize_loudness=payload.normalize_loudness,
+            voiceover_path=voiceover_path,
+            music_path=music_path,
+            music_gain_db=payload.music_gain_db,
+            sfx_gain_db=payload.sfx_gain_db,
+            ducking_db=payload.ducking_db,
+            target_lufs=payload.target_lufs,
+            subtitle_srt_text=subtitle_srt_text,
+            srt_output_path=srt_output_path if subtitle_srt_text is not None else None,
+            burn_subtitles=bool(payload.burn_subtitles and subtitle_srt_text is not None),
         )
 
         asset_id = f"asset_{uuid.uuid4().hex[:12]}"
@@ -267,6 +339,33 @@ async def export_project_timeline(
             else None
         )
         loudness_normalized = bool(reel_info.get("loudness_normalized", False))
+        has_voiceover = bool(reel_info.get("has_voiceover", voiceover_path is not None))
+        has_music = bool(reel_info.get("has_music", music_path is not None))
+        ducking_applied = bool(reel_info.get("ducking_applied", False))
+        subtitles_burned = bool(reel_info.get("subtitles_burned", False))
+
+        raw_srt_path = reel_info.get("srt_path")
+        candidate_srt: Path | None = None
+        if isinstance(raw_srt_path, Path):
+            candidate_srt = raw_srt_path
+        elif isinstance(raw_srt_path, str) and raw_srt_path.strip():
+            candidate_srt = Path(raw_srt_path)
+        elif subtitle_srt_text is not None:
+            candidate_srt = srt_output_path
+
+        srt_asset_id: str | None = None
+        srt_rel_path: str | None = None
+        srt_url: str | None = None
+        resolved_srt_path: Path | None = None
+        if candidate_srt is not None:
+            checked_srt, srt_exists = await asyncio.to_thread(
+                _resolve_contained_path_sync,
+                project_root,
+                candidate_srt,
+            )
+            if srt_exists:
+                resolved_srt_path = checked_srt
+                srt_rel_path = checked_srt.relative_to(project_root).as_posix()
 
         sidecar_payload: dict[str, Any] = {
             "asset_id": asset_id,
@@ -286,6 +385,17 @@ async def export_project_timeline(
             "audible_clip_count": audible_clip_count,
             "av_sync_delta_ms": av_sync_delta_ms,
             "loudness_normalized": loudness_normalized,
+            "voiceover_asset_id": voiceover_asset_id,
+            "music_asset_id": music_asset_id,
+            "music_gain_db": payload.music_gain_db,
+            "sfx_gain_db": payload.sfx_gain_db,
+            "ducking_db": payload.ducking_db,
+            "target_lufs": payload.target_lufs,
+            "has_voiceover": has_voiceover,
+            "has_music": has_music,
+            "ducking_applied": ducking_applied,
+            "subtitles_burned": subtitles_burned,
+            "srt_rel_path": srt_rel_path,
             "clip_count": len(clip_specs),
             "clips": clip_manifest,
         }
@@ -303,7 +413,22 @@ async def export_project_timeline(
             fps=out_fps,
             file_size_bytes=file_size_bytes,
         )
+
+        if resolved_srt_path is not None and srt_rel_path is not None:
+            srt_asset_id = f"asset_{uuid.uuid4().hex[:12]}"
+            srt_sha256 = await compute_sha256(resolved_srt_path)
+            srt_size_bytes = await asyncio.to_thread(_stat_size_sync, resolved_srt_path)
+            srt_asset_row = await state.repo.create_asset(
+                asset_id=srt_asset_id,
+                project_id=project_id,
+                kind="subtitle",
+                rel_path=srt_rel_path,
+                sha256=srt_sha256,
+                file_size_bytes=srt_size_bytes,
+            )
+            srt_url = format_asset_out(srt_asset_row).media_url
     except BaseException:
+        await asyncio.to_thread(_unlink_quietly, srt_output_path)
         await asyncio.to_thread(_unlink_quietly, sidecar_path)
         await asyncio.to_thread(_unlink_quietly, dest_mp4)
         raise
@@ -323,4 +448,9 @@ async def export_project_timeline(
         av_sync_delta_ms=av_sync_delta_ms,
         loudness_normalized=loudness_normalized,
         download_url=f"{asset_out.media_url}?download=1",
+        srt_url=srt_url,
+        has_voiceover=has_voiceover,
+        has_music=has_music,
+        ducking_applied=ducking_applied,
+        subtitles_burned=subtitles_burned,
     )

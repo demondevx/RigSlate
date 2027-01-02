@@ -43,7 +43,20 @@ _UPLOAD_SUBDIRS: dict[str, str] = {
     "start_frame": "inputs/frames",
     "character_ref": "inputs/characters",
     "source_video": "inputs/videos",
+    "music": "inputs/audio",
+    "voiceover": "inputs/audio",
 }
+_AUDIO_UPLOAD_KINDS: frozenset[str] = frozenset({"music", "voiceover"})
+_ALLOWED_AUDIO_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".wav",
+        ".mp3",
+        ".flac",
+        ".m4a",
+        ".ogg",
+        ".aac",
+    }
+)
 _BLOCKED_UPLOAD_EXTENSIONS: frozenset[str] = frozenset(
     {
         ".html",
@@ -259,6 +272,11 @@ async def upload_project_asset(
         if ext in _BLOCKED_UPLOAD_EXTENSIONS:
             raise RequestValidationError(
                 f"File extension '{ext}' is not permitted for media uploads."
+            )
+        if kind in _AUDIO_UPLOAD_KINDS and ext not in _ALLOWED_AUDIO_EXTENSIONS:
+            allowed_list = ", ".join(sorted(_ALLOWED_AUDIO_EXTENSIONS))
+            raise RequestValidationError(
+                f"Audio uploads for kind '{kind}' must use one of: {allowed_list}."
             )
 
         asset_id = f"asset_{uuid.uuid4().hex[:12]}"

@@ -331,11 +331,13 @@ def test_sanitize_filename_allows_clean_names_and_blocks_unsafe_inputs() -> None
             sanitize_filename(name)
 
 
-def test_validate_weight_filename_enforces_safetensors_and_gguf_only() -> None:
+def test_validate_weight_filename_enforces_safetensors_gguf_and_onnx_only() -> None:
     assert validate_weight_filename("wan_model.safetensors") == "wan_model.safetensors"
     assert validate_weight_filename("Wan2.2-5B-Q4_K_M.gguf") == "Wan2.2-5B-Q4_K_M.gguf"
+    assert validate_weight_filename("kokoro_82m_v1.onnx") == "kokoro_82m_v1.onnx"
     assert validate_weight_filename("  UPPER.SAFETENSORS  ") == "UPPER.SAFETENSORS"
     assert validate_weight_filename("quant.GGUF") == "quant.GGUF"
+    assert validate_weight_filename("voice_engine.ONNX") == "voice_engine.ONNX"
 
     forbidden_extensions = [
         "legacy.ckpt",
@@ -344,7 +346,6 @@ def test_validate_weight_filename_enforces_safetensors_and_gguf_only() -> None:
         "pytorch_model.bin",
         "unsafe.pkl",
         "unsafe.pickle",
-        "model.onnx",
         "no_extension",
     ]
     for filename in forbidden_extensions:

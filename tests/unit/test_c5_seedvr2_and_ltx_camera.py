@@ -242,11 +242,11 @@ def test_c5_registry_models_verified_metadata_and_ungated_urls(repo_root: Path) 
     manifest = json.loads((repo_root / "registry" / "models.json").read_text(encoding="utf-8"))
     models = manifest["models"]
     assert isinstance(models, list)
-    assert len(models) == 61
+    assert len(models) == 73
 
     raw_by_id = {str(item["model_id"]): item for item in models}
     registry = ModelRegistry(repo_root / "registry" / "models.json")
-    assert len(registry.list_entries()) == 61
+    assert len(registry.list_entries()) == 73
 
     for model_id, expected in _EXPECTED_C5_MODELS.items():
         assert model_id in raw_by_id, f"Missing expected model {model_id} in registry/models.json"
@@ -319,7 +319,7 @@ def test_seedvr2_workflow_template_13_nodes_and_manifest_alignment(repo_root: Pa
         )
 
     workflows = nodes_manifest["workflows"]
-    assert len(workflows) == 11
+    assert len(workflows) == 12
     assert SEEDVR2_TEMPLATE_NAME in workflows
     spec = workflows[SEEDVR2_TEMPLATE_NAME]
     assert spec["engine_backend"] == "upscale_seedvr2"

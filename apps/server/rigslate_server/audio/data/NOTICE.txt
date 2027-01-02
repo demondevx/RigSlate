@@ -1,0 +1,3 @@
+English IPA pronunciation lexicons (us_gold, us_silver, gb_gold, gb_silver)
+derived from hexgrad/misaki (https://github.com/hexgrad/misaki),
+licensed under the Apache License, Version 2.0.

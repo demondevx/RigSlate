@@ -49,7 +49,7 @@
     },
     "tier_pro_24g": {
       "name": "Pro VRAM Starter Pack (24 GB+)",
-      "description": "Wan 2.2 14B Dual-Expert High-Noise + Low-Noise FP8 E4M3FN, UMT5-XXL FP8, Wan 2.1 VAE, CLIP Vision H, paired LightX2V High/Low-Noise Lightning LoRAs, Uni3C 3D camera controller, Real-ESRGAN 4x, and RIFE v4 for 720p native plus enhancement workflows.",
+      "description": "Wan 2.2 14B Dual-Expert High-Noise + Low-Noise FP8 E4M3FN, UMT5-XXL FP8, Wan 2.1 VAE, CLIP Vision H, paired LightX2V High/Low-Noise Lightning LoRAs, Uni3C 3D camera controller, Real-ESRGAN 4x, and Practical-RIFE v4.26 for 720p native plus enhancement workflows.",
       "min_vram_gb": 24,
       "recommended_free_disk_gb": 80,
       "model_ids": [
@@ -64,7 +64,7 @@
         "realesrgan_x4plus",
         "rife_v4"
       ],
-      "total_size_bytes": 41373721291
+      "total_size_bytes": 41384229055
     }
   },
   "models": [
@@ -646,17 +646,17 @@
     },
     {
       "model_id": "rife_v4",
-      "name": "RIFE v4 Frame Interpolator",
+      "name": "Practical-RIFE v4.26 Frame Interpolator",
       "kind": "interpolator",
-      "repo_id": "TensorForger/RIFE-safetensors",
-      "filename": "rife_v4_flownet.safetensors",
-      "target_subdir": "upscale_models",
-      "download_url": "https://huggingface.co/TensorForger/RIFE-safetensors/resolve/main/flownet.safetensors",
+      "repo_id": "Comfy-Org/frame_interpolation",
+      "filename": "rife_v4.26.safetensors",
+      "target_subdir": "frame_interpolation",
+      "download_url": "https://huggingface.co/Comfy-Org/frame_interpolation/resolve/main/frame_interpolation/rife_v4.26.safetensors",
       "mirror_urls": [
-        "https://hf-mirror.com/TensorForger/RIFE-safetensors/resolve/main/flownet.safetensors"
+        "https://hf-mirror.com/Comfy-Org/frame_interpolation/resolve/main/frame_interpolation/rife_v4.26.safetensors"
       ],
-      "size_bytes": 12166924,
-      "sha256": "4b953bee2017bea5e71aae69c36a9caf316071788f9956b7099c015c75ee6af7",
+      "size_bytes": 22674688,
+      "sha256": "151874592c877740e5db11522f4514df569eeafb0a0fcb2696f16e9e8d317c94",
       "license": "MIT",
       "requires_auth": false,
       "min_vram_gb": 8,
@@ -1165,6 +1165,222 @@
       "requires_auth": false,
       "min_vram_gb": 12,
       "tiers": ["tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "kokoro_82m_v1_onnx",
+      "name": "Kokoro-82M v1.0 Local Voiceover TTS (FP32 ONNX)",
+      "kind": "audio_gen",
+      "repo_id": "onnx-community/Kokoro-82M-v1.0-ONNX",
+      "filename": "kokoro_82m_v1.onnx",
+      "target_subdir": "tts",
+      "download_url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model.onnx",
+      "mirror_urls": [
+        "https://hf-mirror.com/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model.onnx"
+      ],
+      "size_bytes": 325532232,
+      "sha256": "8fbea51ea711f2af382e88c833d9e288c6dc82ce5e98421ea61c058ce21a34cb",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 0,
+      "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "kokoro_82m_v1_q8f16_onnx",
+      "name": "Kokoro-82M v1.0 Local Voiceover TTS (Compact Q8F16 ONNX)",
+      "kind": "audio_gen",
+      "repo_id": "onnx-community/Kokoro-82M-v1.0-ONNX",
+      "filename": "kokoro_82m_v1_q8f16.onnx",
+      "target_subdir": "tts",
+      "download_url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_q8f16.onnx",
+      "mirror_urls": [
+        "https://hf-mirror.com/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_q8f16.onnx"
+      ],
+      "size_bytes": 86033585,
+      "sha256": "04c658aec1b6008857c2ad10f8c589d4180d0ec427e7e6118ceb487e215c3cd0",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 0,
+      "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "kokoro_voice_af_heart",
+      "name": "Kokoro Voice: Heart (US Warm Female)",
+      "kind": "audio_gen",
+      "repo_id": "rsxdalv/Kokoro-82M-safetensors",
+      "filename": "af_heart.safetensors",
+      "target_subdir": "tts",
+      "download_url": "https://huggingface.co/rsxdalv/Kokoro-82M-safetensors/resolve/main/voices/af_heart.safetensors",
+      "mirror_urls": [
+        "https://hf-mirror.com/rsxdalv/Kokoro-82M-safetensors/resolve/main/voices/af_heart.safetensors"
+      ],
+      "size_bytes": 522504,
+      "sha256": "7d1c78f468c8f8541ce593bbce223889f8f87e00bfdd705bf4b8e5f2b6382963",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 0,
+      "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "kokoro_voice_af_bella",
+      "name": "Kokoro Voice: Bella (US Expressive Female)",
+      "kind": "audio_gen",
+      "repo_id": "rsxdalv/Kokoro-82M-safetensors",
+      "filename": "af_bella.safetensors",
+      "target_subdir": "tts",
+      "download_url": "https://huggingface.co/rsxdalv/Kokoro-82M-safetensors/resolve/main/voices/af_bella.safetensors",
+      "mirror_urls": [
+        "https://hf-mirror.com/rsxdalv/Kokoro-82M-safetensors/resolve/main/voices/af_bella.safetensors"
+      ],
+      "size_bytes": 522504,
+      "sha256": "f7dc8d4b6b2310c66d6cd9ac1c95953f9637a7599d24c365f3bb4893e9414e80",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 0,
+      "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "kokoro_voice_am_adam",
+      "name": "Kokoro Voice: Adam (US Deep Cinema Male)",
+      "kind": "audio_gen",
+      "repo_id": "rsxdalv/Kokoro-82M-safetensors",
+      "filename": "am_adam.safetensors",
+      "target_subdir": "tts",
+      "download_url": "https://huggingface.co/rsxdalv/Kokoro-82M-safetensors/resolve/main/voices/am_adam.safetensors",
+      "mirror_urls": [
+        "https://hf-mirror.com/rsxdalv/Kokoro-82M-safetensors/resolve/main/voices/am_adam.safetensors"
+      ],
+      "size_bytes": 522504,
+      "sha256": "8149e218e5998b0def88510245ed9e9e9ef0e43f1891c790a3b01b4e0aec6f76",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 0,
+      "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "kokoro_voice_am_michael",
+      "name": "Kokoro Voice: Michael (US Documentary Male)",
+      "kind": "audio_gen",
+      "repo_id": "rsxdalv/Kokoro-82M-safetensors",
+      "filename": "am_michael.safetensors",
+      "target_subdir": "tts",
+      "download_url": "https://huggingface.co/rsxdalv/Kokoro-82M-safetensors/resolve/main/voices/am_michael.safetensors",
+      "mirror_urls": [
+        "https://hf-mirror.com/rsxdalv/Kokoro-82M-safetensors/resolve/main/voices/am_michael.safetensors"
+      ],
+      "size_bytes": 522512,
+      "sha256": "702cef041d923ad197d607dff02c3644871d9824325e392a9c66323a70efd671",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 0,
+      "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "kokoro_voice_bf_emma",
+      "name": "Kokoro Voice: Emma (UK Classic Female)",
+      "kind": "audio_gen",
+      "repo_id": "rsxdalv/Kokoro-82M-safetensors",
+      "filename": "bf_emma.safetensors",
+      "target_subdir": "tts",
+      "download_url": "https://huggingface.co/rsxdalv/Kokoro-82M-safetensors/resolve/main/voices/bf_emma.safetensors",
+      "mirror_urls": [
+        "https://hf-mirror.com/rsxdalv/Kokoro-82M-safetensors/resolve/main/voices/bf_emma.safetensors"
+      ],
+      "size_bytes": 522504,
+      "sha256": "c871d8aac3a94269242412ce79173949af6fdec11e12b0459138ac2e131b3d64",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 0,
+      "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "kokoro_voice_bm_george",
+      "name": "Kokoro Voice: George (UK Authoritative Narrator)",
+      "kind": "audio_gen",
+      "repo_id": "rsxdalv/Kokoro-82M-safetensors",
+      "filename": "bm_george.safetensors",
+      "target_subdir": "tts",
+      "download_url": "https://huggingface.co/rsxdalv/Kokoro-82M-safetensors/resolve/main/voices/bm_george.safetensors",
+      "mirror_urls": [
+        "https://hf-mirror.com/rsxdalv/Kokoro-82M-safetensors/resolve/main/voices/bm_george.safetensors"
+      ],
+      "size_bytes": 522504,
+      "sha256": "866fffb915c1f01444482441abbf78437bb6580316488500a835e8e3f1d397b0",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 0,
+      "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "acestep_15_turbo_aio",
+      "name": "ACE-Step 1.5 Turbo AIO Cinema Music Score",
+      "kind": "audio_gen",
+      "repo_id": "Comfy-Org/ace_step_1.5_ComfyUI_files",
+      "filename": "ace_step_1.5_turbo_aio.safetensors",
+      "target_subdir": "checkpoints",
+      "download_url": "https://huggingface.co/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/checkpoints/ace_step_1.5_turbo_aio.safetensors",
+      "mirror_urls": [
+        "https://hf-mirror.com/Comfy-Org/ace_step_1.5_ComfyUI_files/resolve/main/checkpoints/ace_step_1.5_turbo_aio.safetensors"
+      ],
+      "size_bytes": 10025478736,
+      "sha256": "67b0f43aa5c51c840bd0228e6a935d8ff416ec87e5df2fc0637da17a561252bc",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 8,
+      "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "wav2vec2_large_english_fp16",
+      "name": "Wav2Vec2 Large English Audio Encoder (FP16)",
+      "kind": "audio_gen",
+      "repo_id": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+      "filename": "wav2vec2_large_english_fp16.safetensors",
+      "target_subdir": "audio_encoders",
+      "download_url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/audio_encoders/wav2vec2_large_english_fp16.safetensors",
+      "mirror_urls": [
+        "https://hf-mirror.com/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/audio_encoders/wav2vec2_large_english_fp16.safetensors"
+      ],
+      "size_bytes": 630997322,
+      "sha256": "f0017a43ea57ef6b3d4866be607844bbd8cada6d30966f7d70044ed0d63d3f9e",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 8,
+      "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "wan22_s2v_14b_fp8",
+      "name": "Wan 2.2 S2V 14B Talking Lip-Sync (FP8 Scaled)",
+      "kind": "dit",
+      "repo_id": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+      "filename": "wan2.2_s2v_14B_fp8_scaled.safetensors",
+      "target_subdir": "diffusion_models",
+      "download_url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_s2v_14B_fp8_scaled.safetensors",
+      "mirror_urls": [
+        "https://hf-mirror.com/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_s2v_14B_fp8_scaled.safetensors"
+      ],
+      "size_bytes": 16394832474,
+      "sha256": "140e75af5534ac3d91e710d9df756f7032addd64b341ba2c1c70e3e6da9aa216",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 16,
+      "tiers": ["tier_std_16g", "tier_pro_24g"]
+    },
+    {
+      "model_id": "wan22_s2v_14b_q4_k_m",
+      "name": "Wan 2.2 S2V 14B Talking Lip-Sync (GGUF Q4_K_M)",
+      "kind": "dit",
+      "repo_id": "QuantStack/Wan2.2-S2V-14B-GGUF",
+      "filename": "Wan2.2-S2V-14B-Q4_K_M.gguf",
+      "target_subdir": "diffusion_models",
+      "download_url": "https://huggingface.co/QuantStack/Wan2.2-S2V-14B-GGUF/resolve/main/Wan2.2-S2V-14B-Q4_K_M.gguf",
+      "mirror_urls": [
+        "https://hf-mirror.com/QuantStack/Wan2.2-S2V-14B-GGUF/resolve/main/Wan2.2-S2V-14B-Q4_K_M.gguf"
+      ],
+      "size_bytes": 13861697120,
+      "sha256": "6a96e304e6d39c7e1d8d2c973f1e5cdd4aa1785dd9a29fdd8274f4a9cb037324",
+      "license": "Apache-2.0",
+      "requires_auth": false,
+      "min_vram_gb": 8,
+      "tiers": ["tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"]
     }
   ]
 }

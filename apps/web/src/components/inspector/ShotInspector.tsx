@@ -9,6 +9,7 @@ import {
   Layers,
   Loader2,
   Lock,
+  Mic,
   Play,
   RotateCcw,
   Shuffle,
@@ -17,7 +18,20 @@ import {
   Upload,
   Volume2,
 } from "lucide-react";
-import { type ChangeEvent, type KeyboardEvent, useId, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
+import {
+  DEFAULT_KOKORO_VOICES,
+  DEFAULT_KOKORO_VOICE_ID,
+  synthesizeVoiceover,
+} from "../../api/audioClient";
+import { toApiErrorPayload } from "../../api/client";
 import type {
   AspectRatio,
   Asset,
@@ -36,6 +50,7 @@ import type {
   SpeedCurve,
   UpscaleEngine,
   VisualStyle,
+  VoiceoverSynthesizeResponse,
 } from "../../types/api";
 
 export interface ShotInspectorProps {
@@ -67,6 +82,7 @@ export interface ShotInspectorProps {
   onUploadSourceVideo?: (file: File) => void;
   onOpen3DCameraEditor?: (targetBackend: "uni3c_3dcam" | "recammaster_v2v") => void;
   activeTierId?: HardwareTierId;
+  projectId?: string | null;
   className?: string;
 }
 
@@ -516,6 +532,7 @@ export function ShotInspector({
   onUploadSourceVideo,
   onOpen3DCameraEditor,
   activeTierId,
+  projectId,
   className = "",
 }: ShotInspectorProps) {
   const baseId = useId();
@@ -532,6 +549,8 @@ export function ShotInspector({
   const engineBackendId = `${baseId}-engine-backend`;
   const audioHeadingId = `${baseId}-audio-heading`;
   const audioPromptId = `${baseId}-audio-prompt`;
+  const voVoiceSelectId = `${baseId}-vo-voice-select`;
+  const voLineInputId = `${baseId}-vo-line-input`;
   const motionIntensityId = `${baseId}-motion-intensity`;
   const speedCurveId = `${baseId}-speed-curve`;
   const outputHeadingId = `${baseId}-output-heading`;
@@ -542,11 +561,37 @@ export function ShotInspector({
   const interpolateFpsId = `${baseId}-interpolate-fps`;
 
   const sourceVideoInputRef = useRef<HTMLInputElement | null>(null);
+  const voAbortRef = useRef<AbortController | null>(null);
 
   const [negativeOpen, setNegativeOpen] = useState<boolean>(
     () => negativePrompt.trim().length > 0,
   );
   const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null);
+  const [voVoiceId, setVoVoiceId] = useState<string>(DEFAULT_KOKORO_VOICE_ID);
+  const [voLine, setVoLine] = useState<string>("");
+  const [voSynthesizing, setVoSynthesizing] = useState<boolean>(false);
+  const [voResult, setVoResult] = useState<VoiceoverSynthesizeResponse | null>(
+    null,
+  );
+  const [voError, setVoError] = useState<string | null>(null);
+
+  const effectiveProjectId =
+    projectId !== undefined ? projectId : (shot?.project_id ?? null);
+
+  useEffect(() => {
+    voAbortRef.current?.abort();
+    voAbortRef.current = null;
+    setVoSynthesizing(false);
+    setVoResult(null);
+    setVoError(null);
+  }, [shot?.id, effectiveProjectId]);
+
+  useEffect(() => {
+    return () => {
+      voAbortRef.current?.abort();
+      voAbortRef.current = null;
+    };
+  }, []);
 
   const controlsDisabled = shot === null;
   const isRecamMaster = params.engine_backend === "recammaster_v2v";
@@ -800,6 +845,46 @@ export function ShotInspector({
         return;
       }
       onParamsChange({ upscale_engine: value });
+    }
+  };
+
+  const handleSynthesizeLine = async () => {
+    const trimmed = voLine.trim();
+    if (!effectiveProjectId || trimmed.length === 0 || voSynthesizing) {
+      return;
+    }
+    voAbortRef.current?.abort();
+    const controller = new AbortController();
+    voAbortRef.current = controller;
+    setVoSynthesizing(true);
+    setVoError(null);
+    try {
+      const response = await synthesizeVoiceover(
+        effectiveProjectId,
+        {
+          script: trimmed,
+          voice_id: voVoiceId,
+          title: shot?.title ?? null,
+        },
+        controller.signal,
+      );
+      if (!controller.signal.aborted) {
+        setVoResult(response);
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
+      if (!controller.signal.aborted) {
+        setVoError(toApiErrorPayload(error).message);
+      }
+    } finally {
+      if (voAbortRef.current === controller) {
+        voAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) {
+        setVoSynthesizing(false);
+      }
     }
   };
 
@@ -1911,6 +1996,159 @@ export function ShotInspector({
               </p>
             </div>
           )}
+
+          {/* COMPACT VOICEOVER NARRATION SUB-PANEL (KOKORO-82M CPU) */}
+          <div
+            data-testid="inspector-voiceover-panel"
+            className="space-y-2.5 rounded-xl border border-white/[0.06] bg-[#0B0C10]/85 p-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-semibold text-[#F2F4F8]">
+                <Mic
+                  className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]"
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  Voiceover Narration (Kokoro-82M CPU)
+                </span>
+              </span>
+              {voResult && (
+                <span className="font-mono-tabular shrink-0 rounded-full bg-[#3FB97C]/15 px-2 py-0.5 text-[10px] font-medium text-[#A7E6C4]">
+                  {formatDurationMs(
+                    voResult.duration_sec > 0
+                      ? Math.round(voResult.duration_sec * 1000)
+                      : voResult.asset.duration_ms,
+                  )}
+                </span>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <label
+                htmlFor={voVoiceSelectId}
+                className="block text-[11px] text-[#9CA3B2]"
+              >
+                Narrator Voice
+              </label>
+              <select
+                id={voVoiceSelectId}
+                data-testid="inspector-voiceover-voice-select"
+                aria-label="Voiceover narrator voice"
+                value={voVoiceId}
+                disabled={controlsDisabled || !effectiveProjectId || voSynthesizing}
+                onChange={(event) => setVoVoiceId(event.target.value)}
+                className={NATIVE_SELECT_CLASSES}
+              >
+                {DEFAULT_KOKORO_VOICES.map((voice) => (
+                  <option
+                    key={voice.voice_id}
+                    value={voice.voice_id}
+                    className="bg-[#171A21] text-[#F2F4F8]"
+                  >
+                    {`${voice.name} (${voice.accent} ${voice.gender})`}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label
+                htmlFor={voLineInputId}
+                className="block text-[11px] text-[#9CA3B2]"
+              >
+                Narration Line
+              </label>
+              <input
+                id={voLineInputId}
+                data-testid="inspector-voiceover-line-input"
+                type="text"
+                value={voLine}
+                disabled={controlsDisabled || !effectiveProjectId || voSynthesizing}
+                onChange={(event) => setVoLine(event.target.value)}
+                placeholder="Type a spoken narration line for this shot..."
+                className={[
+                  "min-h-[44px] sm:min-h-[36px] w-full min-w-0 rounded-xl border border-white/[0.07] bg-[#111318] px-3 py-1.5",
+                  "text-xs text-[#F2F4F8] placeholder:text-[#7C8496] transition-colors",
+                  "enabled:hover:border-white/[0.15] focus:border-[#E05A2B]/60",
+                  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]",
+                  "disabled:cursor-not-allowed disabled:opacity-45",
+                ].join(" ")}
+              />
+            </div>
+
+            <button
+              type="button"
+              data-testid="inspector-synthesize-line-btn"
+              disabled={
+                controlsDisabled ||
+                !effectiveProjectId ||
+                voLine.trim().length === 0 ||
+                voSynthesizing
+              }
+              aria-busy={voSynthesizing || undefined}
+              onClick={() => {
+                void handleSynthesizeLine();
+              }}
+              className={[
+                "inline-flex min-h-[44px] sm:min-h-[34px] w-full items-center justify-center gap-1.5 rounded-xl border",
+                "border-[#E05A2B]/40 bg-[#E05A2B]/14 px-3 py-1.5 text-xs font-medium text-[#F5B197]",
+                "transition-colors select-none",
+                "enabled:hover:border-[#E05A2B]/70 enabled:hover:bg-[#E05A2B]/22 enabled:hover:text-white",
+                "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]",
+                "disabled:cursor-not-allowed disabled:opacity-45",
+              ].join(" ")}
+            >
+              {voSynthesizing ? (
+                <Loader2
+                  className="h-3.5 w-3.5 shrink-0 animate-spin"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Mic className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{voSynthesizing ? "Synthesizing..." : "Synthesize Line"}</span>
+            </button>
+
+            {voError && (
+              <p
+                role="alert"
+                className="rounded-lg border border-[#E04F5F]/35 bg-[#1F1115] px-2.5 py-1.5 text-[11px] leading-snug text-[#F48C98]"
+              >
+                {voError}
+              </p>
+            )}
+
+            {voResult && (
+              <div className="space-y-1.5 pt-0.5">
+                <p
+                  data-testid="inspector-voiceover-status"
+                  aria-live="polite"
+                  className="font-mono-tabular text-[11px] text-[#A7E6C4]"
+                >
+                  Ready (
+                  {formatDurationMs(
+                    voResult.duration_sec > 0
+                      ? Math.round(voResult.duration_sec * 1000)
+                      : voResult.asset.duration_ms,
+                  )}{" "}
+                  | {voResult.voice_id})
+                </p>
+                <audio
+                  data-testid="inspector-voiceover-audio-preview"
+                  controls
+                  preload="metadata"
+                  src={voResult.asset.media_url}
+                  className="h-9 w-full max-w-full"
+                />
+              </div>
+            )}
+
+            {!effectiveProjectId && (
+              <p className="text-[11px] leading-snug text-[#8E95A4]">
+                Select a project shot to synthesize CPU voiceover narration.
+              </p>
+            )}
+          </div>
         </section>
 
         <section

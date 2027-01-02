@@ -24,6 +24,7 @@ GGUF_TEMPLATE_NAME = "wan22_i2v_gguf.json"
 WAN21_TEMPLATE_NAME = "wan21_i2v_fp8.json"
 LTX_TEMPLATE_NAME = "ltx_i2v_fast.json"
 MMAUDIO_TEMPLATE_NAME = "mmaudio_v2a.json"
+ACESTEP15_TEMPLATE_NAME = "music_acestep15.json"
 SEEDVR2_TEMPLATE_NAME = "upscale_seedvr2.json"
 UNI3C_TEMPLATE_NAME = "uni3c_3dcam.json"
 RECAMMASTER_TEMPLATE_NAME = "recammaster_v2v.json"
@@ -40,6 +41,18 @@ MMAUDIO_SYNCHFORMER_FILENAME = "mmaudio_synchformer_fp16.safetensors"
 MMAUDIO_CLIP_MODEL_ID = "mmaudio_clip_vit_h_fp16"
 MMAUDIO_CLIP_FILENAME = "apple_DFN5B-CLIP-ViT-H-14-384_fp16.safetensors"
 MMAUDIO_SIGNATURE_PREFIX = "mmaudio:"
+
+ACESTEP15_MODEL_ID = "acestep_15_turbo_aio"
+ACESTEP15_FILENAME = "ace_step_1.5_turbo_aio.safetensors"
+ACESTEP15_SIGNATURE_PREFIX = "acestep15:"
+MIN_MUSIC_DURATION_SEC = 5.0
+MAX_MUSIC_DURATION_SEC = 180.0
+MIN_MUSIC_BPM = 40
+MAX_MUSIC_BPM = 220
+MIN_MUSIC_STEPS = 4
+MAX_MUSIC_STEPS = 24
+DEFAULT_MUSIC_KEYSCALE = "D minor"
+DEFAULT_MUSIC_LYRICS = "[Instrumental]"
 
 AudioMode = Literal["off", "mmaudio", "ltx_native"]
 _VALID_AUDIO_MODES: frozenset[str] = frozenset({"off", "mmaudio", "ltx_native"})
@@ -183,7 +196,7 @@ RECAMMASTER_SIGNATURE_PREFIX = "recammaster:"
 REALESRGAN_MODEL_ID = "realesrgan_x4plus"
 REALESRGAN_MODEL_FILENAME = "RealESRGAN_x4plus.safetensors"
 RIFE_MODEL_ID = "rife_v4"
-RIFE_MODEL_FILENAME = "rife_v4_flownet.safetensors"
+RIFE_MODEL_FILENAME = "rife_v4.26.safetensors"
 VALID_INTERPOLATE_FPS: frozenset[int] = frozenset({24, 48, 60})
 _VALID_ENGINE_BACKENDS: frozenset[str] = frozenset(
     {"wan22_i2v", "wan21_i2v", "ltx_i2v", "uni3c_3dcam", "recammaster_v2v"}
@@ -1952,6 +1965,7 @@ class WorkflowCompiler:
     WAN21_TEMPLATE_NAME: ClassVar[str] = WAN21_TEMPLATE_NAME
     LTX_TEMPLATE_NAME: ClassVar[str] = LTX_TEMPLATE_NAME
     MMAUDIO_TEMPLATE_NAME: ClassVar[str] = MMAUDIO_TEMPLATE_NAME
+    ACESTEP15_TEMPLATE_NAME: ClassVar[str] = ACESTEP15_TEMPLATE_NAME
     SEEDVR2_TEMPLATE_NAME: ClassVar[str] = SEEDVR2_TEMPLATE_NAME
     UNI3C_TEMPLATE_NAME: ClassVar[str] = UNI3C_TEMPLATE_NAME
     RECAMMASTER_TEMPLATE_NAME: ClassVar[str] = RECAMMASTER_TEMPLATE_NAME
@@ -4537,6 +4551,176 @@ class WorkflowCompiler:
 
         return CompiledWorkflow(
             template_name=MMAUDIO_TEMPLATE_NAME,
+            graph=graph,
+            workflow_hash=workflow_hash,
+            resolved_params=resolved_params,
+            required_model_ids=required_model_ids,
+            model_signature=model_signature,
+        )
+
+    def compile_acestep_music_graph(
+        self,
+        *,
+        prompt: str,
+        duration_sec: float = 20.0,
+        bpm: int = 84,
+        keyscale: str = DEFAULT_MUSIC_KEYSCALE,
+        seed: int = 42,
+        lyrics: str = DEFAULT_MUSIC_LYRICS,
+        steps: int = 8,
+        filename_prefix: str = "rigslate_music_score",
+    ) -> CompiledWorkflow:
+        """Compile an ACE-Step 1.5 Turbo AIO cinema music score ComfyUI graph."""
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise RequestValidationError("Music prompt must be a non-empty string.")
+        cleaned_prompt = prompt.strip()
+
+        if isinstance(duration_sec, bool):
+            raise RequestValidationError("Music duration_sec must be a finite number.")
+        try:
+            raw_duration = float(duration_sec)
+        except (TypeError, ValueError) as exc:
+            raise RequestValidationError("Music duration_sec must be a finite number.") from exc
+        if not math.isfinite(raw_duration):
+            raise RequestValidationError("Music duration_sec must be a finite number.")
+        clamped_duration = round(
+            max(MIN_MUSIC_DURATION_SEC, min(MAX_MUSIC_DURATION_SEC, raw_duration)),
+            4,
+        )
+
+        if isinstance(bpm, bool):
+            raise RequestValidationError("Music bpm must be an integer.")
+        try:
+            raw_bpm = int(bpm)
+        except (TypeError, ValueError) as exc:
+            raise RequestValidationError("Music bpm must be an integer.") from exc
+        clamped_bpm = max(MIN_MUSIC_BPM, min(MAX_MUSIC_BPM, raw_bpm))
+
+        if isinstance(steps, bool):
+            raise RequestValidationError("Music steps must be an integer.")
+        try:
+            raw_steps = int(steps)
+        except (TypeError, ValueError) as exc:
+            raise RequestValidationError("Music steps must be an integer.") from exc
+        clamped_steps = max(MIN_MUSIC_STEPS, min(MAX_MUSIC_STEPS, raw_steps))
+
+        if isinstance(seed, bool):
+            raise RequestValidationError("Music seed must be an integer.")
+        try:
+            raw_seed = int(seed)
+        except (TypeError, ValueError) as exc:
+            raise RequestValidationError("Music seed must be an integer.") from exc
+        resolved_seed = max(0, raw_seed)
+
+        if not isinstance(keyscale, str):
+            raise RequestValidationError("Music keyscale must be a string.")
+        resolved_keyscale = keyscale.strip() or DEFAULT_MUSIC_KEYSCALE
+
+        if not isinstance(lyrics, str):
+            raise RequestValidationError("Music lyrics must be a string.")
+        resolved_lyrics = lyrics.strip() or DEFAULT_MUSIC_LYRICS
+
+        if not isinstance(filename_prefix, str):
+            raise RequestValidationError("Filename prefix must be a string.")
+        cleaned_prefix = _validate_media_filename(
+            filename_prefix,
+            field_label="Filename prefix",
+        )
+
+        graph = self._load_template(ACESTEP15_TEMPLATE_NAME)
+        nodes_by_class: dict[str, dict[str, Any]] = {}
+        for node_id, node in graph.items():
+            if node_id.startswith("_") or not isinstance(node, dict):
+                continue
+            class_type = node.get("class_type")
+            inputs = node.get("inputs")
+            if isinstance(class_type, str) and isinstance(inputs, dict):
+                nodes_by_class[class_type] = node
+
+        required_classes = (
+            "CheckpointLoaderSimple",
+            "TextEncodeAceStepAudio1.5",
+            "EmptyAceStep1.5LatentAudio",
+            "KSampler",
+            "SaveAudio",
+        )
+        missing_classes = [cls for cls in required_classes if cls not in nodes_by_class]
+        if missing_classes:
+            raise RigSlateError(
+                f"Workflow template '{ACESTEP15_TEMPLATE_NAME}' is missing required nodes: "
+                f"{', '.join(missing_classes)}.",
+                error_code="INVALID_WORKFLOW_TEMPLATE",
+                status_code=500,
+                primary_action="Inspect Engine Workflow Templates",
+            )
+
+        nodes_by_class["CheckpointLoaderSimple"]["inputs"]["ckpt_name"] = ACESTEP15_FILENAME
+
+        text_encode_inputs = nodes_by_class["TextEncodeAceStepAudio1.5"]["inputs"]
+        text_encode_inputs["tags"] = cleaned_prompt
+        text_encode_inputs["lyrics"] = resolved_lyrics
+        text_encode_inputs["seed"] = resolved_seed
+        text_encode_inputs["bpm"] = clamped_bpm
+        text_encode_inputs["duration"] = clamped_duration
+        text_encode_inputs["keyscale"] = resolved_keyscale
+
+        nodes_by_class["EmptyAceStep1.5LatentAudio"]["inputs"]["seconds"] = clamped_duration
+
+        sampler_inputs = nodes_by_class["KSampler"]["inputs"]
+        sampler_inputs["seed"] = resolved_seed
+        sampler_inputs["steps"] = clamped_steps
+
+        nodes_by_class["SaveAudio"]["inputs"]["filename_prefix"] = cleaned_prefix
+
+        required_model_ids: list[str] = [ACESTEP15_MODEL_ID]
+
+        # Distinct prefix forces ComfyUI /free eviction between video/foley and ACE-Step music.
+        model_signature = ACESTEP15_SIGNATURE_PREFIX + "|".join(
+            (
+                ACESTEP15_TEMPLATE_NAME,
+                ACESTEP15_MODEL_ID,
+                ACESTEP15_FILENAME,
+            )
+        )
+
+        workflow_hash = _compute_workflow_hash(graph)
+
+        graph["_meta"] = {
+            "kind": "music_acestep15",
+            "compiler_version": "1.0",
+            "template_name": ACESTEP15_TEMPLATE_NAME,
+            "model_id": ACESTEP15_MODEL_ID,
+            "model_filename": ACESTEP15_FILENAME,
+            "model_signature": model_signature,
+            "prompt": cleaned_prompt,
+            "lyrics": resolved_lyrics,
+            "duration_sec": clamped_duration,
+            "bpm": clamped_bpm,
+            "keyscale": resolved_keyscale,
+            "seed": resolved_seed,
+            "steps": clamped_steps,
+            "filename_prefix": cleaned_prefix,
+        }
+
+        resolved_params: dict[str, Any] = {
+            "kind": "music_acestep15",
+            "template_name": ACESTEP15_TEMPLATE_NAME,
+            "model_id": ACESTEP15_MODEL_ID,
+            "model_filename": ACESTEP15_FILENAME,
+            "model_signature": model_signature,
+            "required_model_ids": list(required_model_ids),
+            "prompt": cleaned_prompt,
+            "lyrics": resolved_lyrics,
+            "duration_sec": clamped_duration,
+            "bpm": clamped_bpm,
+            "keyscale": resolved_keyscale,
+            "seed": resolved_seed,
+            "steps": clamped_steps,
+            "filename_prefix": cleaned_prefix,
+        }
+
+        return CompiledWorkflow(
+            template_name=ACESTEP15_TEMPLATE_NAME,
             graph=graph,
             workflow_hash=workflow_hash,
             resolved_params=resolved_params,

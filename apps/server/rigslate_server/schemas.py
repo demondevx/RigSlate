@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 AspectRatio = Literal["16:9", "9:16", "1:1", "2.39:1"]
 AssetKind = Literal[
@@ -13,6 +13,9 @@ AssetKind = Literal[
     "source_video",
     "rendered_take",
     "timeline_export",
+    "voiceover",
+    "music",
+    "subtitle",
 ]
 TakeStatus = Literal[
     "queued",
@@ -435,6 +438,77 @@ class ShotReorderRequest(BaseModel):
     shot_ids: list[str] = Field(min_length=1, max_length=500)
 
 
+class VoiceProfileOut(BaseModel):
+    voice_id: str
+    name: str
+    accent: str
+    gender: str
+    style: str
+    model_id: str
+    installed: bool
+    engine_installed: bool
+
+
+class VoiceListOut(BaseModel):
+    voices: list[VoiceProfileOut] = Field(default_factory=list)
+    engine_installed: bool
+    default_voice_id: str = "bm_george"
+
+
+class SubtitleSegmentOut(BaseModel):
+    index: int
+    start_sec: float
+    end_sec: float
+    text: str
+
+
+class VoiceoverSynthesizeRequest(BaseModel):
+    script: str = Field(
+        min_length=1,
+        max_length=5000,
+        validation_alias=AliasChoices("script", "text"),
+    )
+    voice_id: str = Field(default="bm_george", min_length=1, max_length=64)
+    speed: float = Field(default=1.0, ge=0.6, le=1.5)
+    title: str | None = Field(default=None, max_length=140)
+
+
+class VoiceoverSynthesizeOut(BaseModel):
+    asset: AssetOut
+    srt_asset: AssetOut | None = None
+    srt_url: str | None = None
+    srt_text: str
+    segments: list[SubtitleSegmentOut] = Field(default_factory=list)
+    duration_sec: float
+    voice_id: str
+    model_used: str
+    oov_words: list[str] = Field(default_factory=list)
+
+
+class MusicGenerateRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=1000)
+    duration_sec: float = Field(default=20.0, ge=5.0, le=180.0)
+    bpm: int = Field(default=84, ge=40, le=220)
+    keyscale: str = Field(default="D minor", min_length=1, max_length=32)
+    seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    title: str | None = Field(default=None, max_length=140)
+
+    @field_validator("bpm", mode="before")
+    @classmethod
+    def _default_bpm_when_none(cls, value: Any) -> Any:
+        return 84 if value is None else value
+
+
+class MusicGenerateOut(BaseModel):
+    asset: AssetOut
+    duration_sec: float
+    prompt: str
+    bpm: int
+    keyscale: str
+    seed: int
+    model_used: str
+
+
 class TimelineClipIn(BaseModel):
     shot_id: str = Field(min_length=1, max_length=64)
     take_id: str = Field(min_length=1, max_length=64)
@@ -450,6 +524,14 @@ class TimelineExportRequest(BaseModel):
     preserve_clip_audio: bool = True
     audio_crossfade_ms: AudioCrossfadeMs = 0
     normalize_loudness: bool = True
+    voiceover_asset_id: str | None = None
+    music_asset_id: str | None = None
+    music_gain_db: float = Field(default=-12.0, ge=-36.0, le=6.0)
+    sfx_gain_db: float = Field(default=-6.0, ge=-36.0, le=6.0)
+    ducking_db: float = Field(default=-10.0, ge=-24.0, le=0.0)
+    target_lufs: float = Field(default=-16.0, ge=-24.0, le=-12.0)
+    subtitle_srt: str | None = None
+    burn_subtitles: bool = False
 
 
 class TimelineExportOut(BaseModel):
@@ -466,6 +548,11 @@ class TimelineExportOut(BaseModel):
     av_sync_delta_ms: float | None = None
     loudness_normalized: bool = False
     download_url: str
+    srt_url: str | None = None
+    has_voiceover: bool = False
+    has_music: bool = False
+    ducking_applied: bool = False
+    subtitles_burned: bool = False
 
 
 class TimelineShotSummaryOut(BaseModel):
@@ -481,6 +568,7 @@ class TimelineStateOut(BaseModel):
     default_fps: int
     shots: list[TimelineShotSummaryOut] = Field(default_factory=list)
     exports: list[AssetOut] = Field(default_factory=list)
+    audio_assets: list[AssetOut] = Field(default_factory=list)
 
 
 class PlannedShotBeat(BaseModel):

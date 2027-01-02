@@ -32,6 +32,7 @@ _MEDIA_CONTENT_TYPES: dict[str, str] = {
     ".m4a": "audio/mp4",
     ".aac": "audio/aac",
     ".ogg": "audio/ogg",
+    ".srt": "text/plain; charset=utf-8",
     ".zip": "application/zip",
 }
 

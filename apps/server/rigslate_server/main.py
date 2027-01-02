@@ -20,6 +20,7 @@ from starlette.types import Scope
 
 from rigslate_server import __version__
 from rigslate_server.api import (
+    audio,
     director,
     films,
     media_router,
@@ -340,6 +341,7 @@ def create_app(
     application.include_router(projects_router)
     application.include_router(start_frame_router)
     application.include_router(shots_router)
+    application.include_router(audio.router)
     application.include_router(director.router)
     application.include_router(films.router)
     application.include_router(timeline_router)

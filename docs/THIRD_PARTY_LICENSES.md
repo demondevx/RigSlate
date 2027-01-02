@@ -23,8 +23,8 @@ Third-party model weights, camera LoRAs, and external runtime engines are **not*
 
 Every entry in `registry/models.json` is verified against the following policy before inclusion:
 
-- **Ungated access (`requires_auth: false`):** All 61 catalog entries are publicly downloadable from Hugging Face without user accounts, API tokens, or gated access requests.
-- **Safe tensor serialization:** Only `.safetensors` and `.gguf` files are included. Pickle-based checkpoint formats (`.ckpt`, `.pt`, `.pth`, `.bin`) are excluded.
+- **Ungated access (`requires_auth: false`):** All 73 catalog entries are publicly downloadable from Hugging Face without user accounts, API tokens, or gated access requests.
+- **Safe tensor serialization:** Only `.safetensors`, `.gguf`, and `.onnx` files are included. Pickle-based checkpoint formats (`.ckpt`, `.pt`, `.pth`, `.bin`, `.pkl`, `.pickle`) are excluded.
 - **Pinned integrity:** Every entry records an exact byte size, source repository URL, upstream license identifier, and SHA-256 digest displayed in the Model Manager before download.
 
 ### Model Family Summary
@@ -47,13 +47,17 @@ Every entry in `registry/models.json` is verified against the following policy b
 | Uni3C | 6-DoF 3D camera trajectory ControlNet (`PCDController`) | 1 | `Apache-2.0` | `false` |
 | ReCamMaster | Video-to-video perspective re-camera backbone (Wan 2.1) | 1 | `MIT` | `false` |
 | Real-ESRGAN | Optional 4x spatial upscaler (`RealESRGAN_x4plus`) | 1 | `BSD-3-Clause` | `false` |
-| RIFE v4 | Optional frame interpolation network (24/48/60 fps) | 1 | `MIT` | `false` |
+| Practical-RIFE v4.26 | Optional frame interpolation network (24/48/60 fps) | 1 | `MIT` | `false` |
+| Kokoro-82M v1.0 (ONNX & Voice Packs) | Local CPU/ONNX voiceover TTS (FP32 ONNX, Compact Q8F16 ONNX, and 6 SafeTensors voices) | 8 | `Apache-2.0` | `false` |
+| ACE-Step 1.5 Turbo AIO | Original instrumental cinema music score synthesizer | 1 | `Apache-2.0` | `false` |
+| Wav2Vec2 Large English | Audio feature encoder for Wan 2.2 S2V talking lip-sync (FP16) | 1 | `Apache-2.0` | `false` |
+| Wan 2.2 S2V 14B | Audio-driven talking lip-sync diffusion backbone (FP8 Scaled and GGUF Q4_K_M) | 2 | `Apache-2.0` | `false` |
 
 > Note on community-licensed weights: Models distributed under `LTX-Community-License` (`ltx23_distilled_fp8`, `ltx23_distilled_gguf_q4_k_m`, `ltx23_distilled_video_vae`, `ltx23_distilled_audio_vae`, `ltx23_distilled_embeddings_connectors`, `ltx23_spatial_upscaler_x2`), `Gemma-Terms-of-Use` (`gemma_3_12b_it_fp8_scaled`), `OpenRAIL++` (`sdxl_turbo_fp16`, `ltx23_camera_controls_lora`), and `CreativeML-OpenRAIL++-M` (`realvisxl_v5_fp16`) carry additional use or commercial terms defined by their upstream publishers. Review the license file in the corresponding Hugging Face repository before deploying those optional models in commercial workflows.
 
 ### Complete Registry Entry Matrix (`registry/models.json`)
 
-All 61 entries listed below have `requires_auth: false`.
+All 73 entries listed below have `requires_auth: false`.
 
 | `model_id` | Kind | Display Name | Upstream Repository (`repo_id`) | License | `requires_auth` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -89,7 +93,7 @@ All 61 entries listed below have `requires_auth: false`.
 | `uni3c_pcd_controller` | `dit` | Uni3C PCDController 3D Camera ControlNet (FP16) | `Kijai/WanVideo_comfy` | `Apache-2.0` | `false` |
 | `recammaster_wan21` | `dit` | ReCamMaster Wan 2.1 Video Re-Camera (BF16) | `Kijai/WanVideo_comfy` | `MIT` | `false` |
 | `realesrgan_x4plus` | `upscaler` | Real-ESRGAN 4x Spatial Upscaler | `polypo/RealESRGAN_x4_safetensors` | `BSD-3-Clause` | `false` |
-| `rife_v4` | `interpolator` | RIFE v4 Frame Interpolator | `TensorForger/RIFE-safetensors` | `MIT` | `false` |
+| `rife_v4` | `interpolator` | Practical-RIFE v4.26 Frame Interpolator | `Comfy-Org/frame_interpolation` | `MIT` | `false` |
 | `wan_cam_dolly_in_v1` | `camera_lora` | Camera LoRA: Dolly Push-In | `lovis93/Motion-Lora-Camera-Push-In-Wan-14B-720p-I2V` | `Apache-2.0` | `false` |
 | `wan_cam_dolly_out_v1` | `camera_lora` | Camera LoRA: Dolly Pull-Out | `Muapi/crash-zoom-out-camera-motion-wan2.1-i2v-lora` | `Apache-2.0` | `false` |
 | `wan_cam_crash_zoom_in_v1` | `camera_lora` | Camera LoRA: Crash Zoom In | `Muapi/crash-zoom-in-camera-motion-wan2.1-i2v-lora` | `Apache-2.0` | `false` |
@@ -118,6 +122,18 @@ All 61 entries listed below have `requires_auth: false`.
 | `seedvr2_7b_sharp_fp8` | `upscaler` | SeedVR2 7B Sharp Video Upscaler (FP8 E4M3FN) | `Comfy-Org/SeedVR2` | `Apache-2.0` | `false` |
 | `seedvr2_ema_vae_fp16` | `vae` | SeedVR2 EMA Video VAE (FP16) | `Comfy-Org/SeedVR2` | `Apache-2.0` | `false` |
 | `ltx23_camera_controls_lora` | `camera_lora` | LTX-2.3 Camera Controls LoRA | `Muapi/camera-controls-ltx-2.3` | `OpenRAIL++` | `false` |
+| `kokoro_82m_v1_onnx` | `audio_gen` | Kokoro-82M v1.0 Local Voiceover TTS (FP32 ONNX) | `onnx-community/Kokoro-82M-v1.0-ONNX` | `Apache-2.0` | `false` |
+| `kokoro_82m_v1_q8f16_onnx` | `audio_gen` | Kokoro-82M v1.0 Local Voiceover TTS (Compact Q8F16 ONNX) | `onnx-community/Kokoro-82M-v1.0-ONNX` | `Apache-2.0` | `false` |
+| `kokoro_voice_af_heart` | `audio_gen` | Kokoro Voice: Heart (US Warm Female) | `rsxdalv/Kokoro-82M-safetensors` | `Apache-2.0` | `false` |
+| `kokoro_voice_af_bella` | `audio_gen` | Kokoro Voice: Bella (US Expressive Female) | `rsxdalv/Kokoro-82M-safetensors` | `Apache-2.0` | `false` |
+| `kokoro_voice_am_adam` | `audio_gen` | Kokoro Voice: Adam (US Deep Cinema Male) | `rsxdalv/Kokoro-82M-safetensors` | `Apache-2.0` | `false` |
+| `kokoro_voice_am_michael` | `audio_gen` | Kokoro Voice: Michael (US Documentary Male) | `rsxdalv/Kokoro-82M-safetensors` | `Apache-2.0` | `false` |
+| `kokoro_voice_bf_emma` | `audio_gen` | Kokoro Voice: Emma (UK Classic Female) | `rsxdalv/Kokoro-82M-safetensors` | `Apache-2.0` | `false` |
+| `kokoro_voice_bm_george` | `audio_gen` | Kokoro Voice: George (UK Authoritative Narrator) | `rsxdalv/Kokoro-82M-safetensors` | `Apache-2.0` | `false` |
+| `acestep_15_turbo_aio` | `audio_gen` | ACE-Step 1.5 Turbo AIO Cinema Music Score | `Comfy-Org/ace_step_1.5_ComfyUI_files` | `Apache-2.0` | `false` |
+| `wav2vec2_large_english_fp16` | `audio_gen` | Wav2Vec2 Large English Audio Encoder (FP16) | `Comfy-Org/Wan_2.2_ComfyUI_Repackaged` | `Apache-2.0` | `false` |
+| `wan22_s2v_14b_fp8` | `dit` | Wan 2.2 S2V 14B Talking Lip-Sync (FP8 Scaled) | `Comfy-Org/Wan_2.2_ComfyUI_Repackaged` | `Apache-2.0` | `false` |
+| `wan22_s2v_14b_q4_k_m` | `dit` | Wan 2.2 S2V 14B Talking Lip-Sync (GGUF Q4_K_M) | `QuantStack/Wan2.2-S2V-14B-GGUF` | `Apache-2.0` | `false` |
 
 ## Out-of-Process Runtime Dependencies
 
@@ -149,4 +165,16 @@ The following custom node packages are installed externally inside `~/.rigslate/
 
 ## Application Library Dependency Hygiene
 
-Direct Python dependencies declared in `apps/server/pyproject.toml` (including FastAPI, Uvicorn, Pydantic, SQLAlchemy, Alembic, aiosqlite, httpx, Pillow, psutil, PyYAML, and websockets) and frontend dependencies declared in `apps/web/package.json` (including React, Vite, Tailwind CSS, TanStack Query, Zustand, Three.js, and Lucide) use permissive open-source licenses (`MIT`, `BSD`, `Apache-2.0`, `ISC`, or `HPND`). GPL-licensed Python or JavaScript libraries are not added to RigSlate application packages.
+Direct Python dependencies declared in `apps/server/pyproject.toml` (including FastAPI, Uvicorn, Pydantic, SQLAlchemy, Alembic, aiosqlite, httpx, Pillow, psutil, PyYAML, websockets, and optional local ONNX TTS runtime `onnxruntime`) and frontend dependencies declared in `apps/web/package.json` (including React, Vite, Tailwind CSS, TanStack Query, Zustand, Three.js, and Lucide) use permissive open-source licenses (`MIT`, `BSD`, `Apache-2.0`, `ISC`, or `HPND`). GPL-licensed Python or JavaScript libraries are not added to RigSlate application packages.
+
+### Local Voiceover TTS Runtime and Lexicon Notices
+
+| Component | Upstream Repository / Project | License | Role in RigSlate |
+| :--- | :--- | :--- | :--- |
+| `onnxruntime` | `https://github.com/microsoft/onnxruntime` | `MIT` | Optional CPU/GPU inference runtime for local Kokoro-82M ONNX voiceover synthesis |
+| `hexgrad/misaki` IPA lexicons | `https://github.com/hexgrad/misaki` | `Apache-2.0` | English grapheme-to-phoneme IPA lexicons for Kokoro-82M local voiceover synthesis |
+| Kokoro-82M v1.0 ONNX | `onnx-community/Kokoro-82M-v1.0-ONNX` | `Apache-2.0` | Ungated FP32 and Q8F16 ONNX acoustic voiceover checkpoints |
+| Kokoro-82M Voice Packs | `rsxdalv/Kokoro-82M-safetensors` | `Apache-2.0` | Six SafeTensors speaker voice embeddings (`af_heart`, `af_bella`, `am_adam`, `am_michael`, `bf_emma`, `bm_george`) |
+| Practical-RIFE v4.26 | `Comfy-Org/frame_interpolation` | `MIT` | ComfyUI native optical-flow frame interpolation checkpoint (`rife_v4.26.safetensors`) |
+| ACE-Step 1.5 Turbo AIO | `Comfy-Org/ace_step_1.5_ComfyUI_files` | `Apache-2.0` | ComfyUI native instrumental film score checkpoint (`ace_step_1.5_turbo_aio.safetensors`) |
+| Wan 2.2 S2V 14B & Wav2Vec2 | `Comfy-Org/Wan_2.2_ComfyUI_Repackaged`, `QuantStack/Wan2.2-S2V-14B-GGUF` | `Apache-2.0` | Audio-driven talking lip-sync diffusion backbones (`FP8`, `GGUF Q4_K_M`) and `wav2vec2_large_english_fp16` audio encoder |

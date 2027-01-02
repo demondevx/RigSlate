@@ -5,7 +5,10 @@ export type AssetKind =
   | "character_ref"
   | "source_video"
   | "rendered_take"
-  | "timeline_export";
+  | "timeline_export"
+  | "voiceover"
+  | "music"
+  | "subtitle";
 
 export type TakeStatus =
   | "queued"
@@ -581,6 +584,68 @@ export interface StartFrameGenerateResponse {
   subtle_film_grain?: boolean;
 }
 
+export interface VoiceProfile {
+  voice_id: string;
+  name: string;
+  accent: string;
+  gender: string;
+  style: string;
+  model_id: string;
+  installed: boolean;
+  engine_installed: boolean;
+}
+
+export interface VoiceListResponse {
+  voices: VoiceProfile[];
+  engine_installed: boolean;
+  default_voice_id: string;
+}
+
+export interface SubtitleSegment {
+  index: number;
+  start_sec: number;
+  end_sec: number;
+  text: string;
+}
+
+export interface VoiceoverSynthesizeRequest {
+  script: string;
+  voice_id?: string;
+  speed?: number;
+  title?: string | null;
+}
+
+export interface VoiceoverSynthesizeResponse {
+  asset: Asset;
+  srt_asset: Asset | null;
+  srt_url: string | null;
+  srt_text: string;
+  segments: SubtitleSegment[];
+  duration_sec: number;
+  voice_id: string;
+  model_used: string;
+  oov_words: string[];
+}
+
+export interface MusicGenerateRequest {
+  prompt: string;
+  duration_sec?: number;
+  bpm?: number;
+  keyscale?: string;
+  seed?: number | null;
+  title?: string | null;
+}
+
+export interface MusicGenerateResponse {
+  asset: Asset;
+  duration_sec: number;
+  prompt: string;
+  bpm: number;
+  keyscale: string;
+  seed: number;
+  model_used: string;
+}
+
 export interface TimelineClipInput {
   shot_id: string;
   take_id: string;
@@ -596,6 +661,14 @@ export interface TimelineExportRequest {
   preserve_clip_audio?: boolean;
   audio_crossfade_ms?: AudioCrossfadeMs;
   normalize_loudness?: boolean;
+  voiceover_asset_id?: string | null;
+  music_asset_id?: string | null;
+  music_gain_db?: number;
+  sfx_gain_db?: number;
+  ducking_db?: number;
+  target_lufs?: number;
+  subtitle_srt?: string | null;
+  burn_subtitles?: boolean;
 }
 
 export interface TimelineExportResponse {
@@ -611,6 +684,11 @@ export interface TimelineExportResponse {
   audible_clip_count?: number;
   av_sync_delta_ms?: number | null;
   loudness_normalized?: boolean;
+  srt_url?: string | null;
+  has_voiceover?: boolean;
+  has_music?: boolean;
+  ducking_applied?: boolean;
+  subtitles_burned?: boolean;
   download_url: string;
 }
 
@@ -627,6 +705,7 @@ export interface TimelineState {
   default_fps: number;
   shots: TimelineShotSummary[];
   exports: Asset[];
+  audio_assets?: Asset[];
 }
 
 export interface ApiErrorPayload {

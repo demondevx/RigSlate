@@ -49,6 +49,9 @@ const ASSET_KINDS: readonly AssetKind[] = [
   "source_video",
   "rendered_take",
   "timeline_export",
+  "voiceover",
+  "music",
+  "subtitle",
 ];
 const TAKE_STATUSES: readonly TakeStatus[] = [
   "queued",

@@ -130,7 +130,7 @@ def test_build_doctor_report_and_markdown_redact_home_paths(repo_root: Path) -> 
     registry = report["registry"]
     assert isinstance(registry, dict)
     assert registry["presets_count"] == 24
-    assert registry["models_count"] == 61
+    assert registry["models_count"] == 73
     assert "errors" not in registry
     starter_packs = registry["starter_packs"]
     assert isinstance(starter_packs, list)
@@ -161,7 +161,7 @@ def test_build_doctor_report_and_markdown_redact_home_paths(repo_root: Path) -> 
     assert "### Registry" in markdown
     assert "### Paths (Redacted)" in markdown
     assert f"- **RigSlate Version:** {__version__}" in markdown
-    assert "- **Models:** 61" in markdown
+    assert "- **Models:** 73" in markdown
     assert "`tier_mid_12g`" in markdown
 
     serialized_json = json.dumps(report)
@@ -200,7 +200,7 @@ def test_cli_doctor_json_and_markdown_exit_zero(
     payload = json.loads(captured.out)
     assert isinstance(payload, dict)
     assert payload["rigslate_version"] == __version__
-    assert payload["registry"]["models_count"] == 61
+    assert payload["registry"]["models_count"] == 73
     assert len(payload["registry"]["starter_packs"]) == 4
     assert payload["hardware"]["active_tier"] == "tier_mid_12g"
     assert payload["engine"]["mode"] == "mock"
@@ -236,7 +236,7 @@ def test_cli_download_list_and_dry_run_validate_without_network(
     assert list_code == 0
     assert list_out.err == ""
     assert "RigSlate Ungated Model Catalog" in list_out.out
-    assert "Total Registered Models: 61" in list_out.out
+    assert "Total Registered Models: 73" in list_out.out
     for tier_id in EXPECTED_STARTER_PACK_TIERS:
         assert tier_id in list_out.out
 
@@ -453,7 +453,7 @@ def test_models_registry_is_fully_ungated_and_listed_in_third_party_licenses(
     models_data = json.loads((repo_root / "registry" / "models.json").read_text(encoding="utf-8"))
     models = models_data["models"]
     assert isinstance(models, list)
-    assert len(models) == 61
+    assert len(models) == 73
     models_by_id = {entry["model_id"]: entry for entry in models}
     assert {
         "wan_lightx2v_lightning_low_noise_lora",

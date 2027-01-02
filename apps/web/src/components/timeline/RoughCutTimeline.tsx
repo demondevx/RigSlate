@@ -12,9 +12,15 @@ import {
   Film,
   Image as ImageIcon,
   Layers,
+  Mic,
+  Music,
   Play,
   RotateCcw,
   Scissors,
+  SlidersHorizontal,
+  Sparkles,
+  Subtitles,
+  Upload,
   Volume2,
   VolumeX,
   X,
@@ -29,6 +35,14 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  DEFAULT_KOKORO_VOICES,
+  DEFAULT_KOKORO_VOICE_ID,
+  generateMusicScore,
+  listVoices,
+  synthesizeVoiceover,
+  uploadProjectAudio,
+} from "../../api/audioClient";
 import { toApiErrorPayload } from "../../api/client";
 import {
   batchRenderProject,
@@ -47,6 +61,7 @@ import type {
   TimelineExportRequest,
   TimelineExportResponse,
   TimelineShotSummary,
+  VoiceProfile,
 } from "../../types/api";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
@@ -118,6 +133,24 @@ const AUDIO_CROSSFADE_OPTIONS: ReadonlyArray<{
   { value: 0, label: "0 ms (Hard Cut)" },
   { value: 150, label: "150 ms (Smooth Cut)" },
   { value: 300, label: "300 ms (Cinema Blend)" },
+];
+
+const DEFAULT_MUSIC_GAIN_DB = -12;
+const MIN_MUSIC_GAIN_DB = -24;
+const MAX_MUSIC_GAIN_DB = 0;
+const DEFAULT_DUCKING_DB = -10;
+const DEFAULT_TARGET_LUFS = -18;
+
+const DUCKING_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
+  { value: 0, label: "Off (0 dB)" },
+  { value: -8, label: "Gentle (-8 dB)" },
+  { value: -10, label: "Cinema (-10 dB)" },
+  { value: -12, label: "Strong (-12 dB)" },
+];
+
+const TARGET_LUFS_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
+  { value: -16, label: "-16 LUFS (Streaming / Web)" },
+  { value: -18, label: "-18 LUFS (Cinema / Broadcast)" },
 ];
 
 const TIER_SHORT_LABELS: Record<HardwareTierId, string> = {
@@ -373,6 +406,12 @@ function buildExportResponsePreview(
   ) {
     metaBadges.push(`${result.audio_mean_volume_db.toFixed(1)} dB`);
   }
+  if (result.ducking_applied === true) {
+    metaBadges.push("Auto-Ducked");
+  }
+  if (result.subtitles_burned === true || Boolean(result.srt_url)) {
+    metaBadges.push("Subtitles");
+  }
   return {
     id: `export:${result.asset.id}`,
     kind: "export",
@@ -513,6 +552,17 @@ export function RoughCutTimeline({
   const normalizeLoudnessCheckboxId = `${baseId}-normalize-loudness`;
   const normalizeLoudnessHelperId = `${baseId}-normalize-loudness-helper`;
   const exportsHistoryId = `${baseId}-exports-history`;
+  const threeStemBodyId = `${baseId}-three-stem-body`;
+  const voiceSelectId = `${baseId}-voice-select`;
+  const voiceoverScriptId = `${baseId}-voiceover-script`;
+  const voiceoverAssetSelectId = `${baseId}-voiceover-asset-select`;
+  const musicPromptId = `${baseId}-music-prompt`;
+  const musicAssetSelectId = `${baseId}-music-asset-select`;
+  const musicGainSliderId = `${baseId}-music-gain-slider`;
+  const duckingSelectId = `${baseId}-ducking-select`;
+  const targetLufsSelectId = `${baseId}-target-lufs-select`;
+  const burnSubtitlesCheckboxId = `${baseId}-burn-subtitles`;
+  const subtitleSrtId = `${baseId}-subtitle-srt`;
 
   const [overridesByShotId, setOverridesByShotId] = useState<
     Record<string, ShotTimelineOverride>
@@ -525,6 +575,29 @@ export function RoughCutTimeline({
   const [audioCrossfadeMs, setAudioCrossfadeMs] =
     useState<AudioCrossfadeMs>(150);
   const [normalizeLoudness, setNormalizeLoudness] = useState<boolean>(true);
+  const [threeStemExpanded, setThreeStemExpanded] = useState<boolean>(true);
+  const [selectedVoiceId, setSelectedVoiceId] = useState<string>(
+    DEFAULT_KOKORO_VOICE_ID,
+  );
+  const [voiceTouched, setVoiceTouched] = useState<boolean>(false);
+  const [voiceoverScript, setVoiceoverScript] = useState<string>("");
+  const [selectedVoiceoverAssetId, setSelectedVoiceoverAssetId] =
+    useState<string>("");
+  const [musicPrompt, setMusicPrompt] = useState<string>("");
+  const [selectedMusicAssetId, setSelectedMusicAssetId] = useState<string>("");
+  const [musicGainDb, setMusicGainDb] = useState<number>(DEFAULT_MUSIC_GAIN_DB);
+  const [musicGainTouched, setMusicGainTouched] = useState<boolean>(false);
+  const [duckingDb, setDuckingDb] = useState<number>(DEFAULT_DUCKING_DB);
+  const [duckingTouched, setDuckingTouched] = useState<boolean>(false);
+  const [targetLufs, setTargetLufs] = useState<number>(DEFAULT_TARGET_LUFS);
+  const [targetLufsTouched, setTargetLufsTouched] = useState<boolean>(false);
+  const [burnSubtitles, setBurnSubtitles] = useState<boolean>(false);
+  const [subtitleSrt, setSubtitleSrt] = useState<string>("");
+  const [localAudioAssets, setLocalAudioAssets] = useState<Asset[]>([]);
+  const [voiceoverFeedback, setVoiceoverFeedback] = useState<string | null>(
+    null,
+  );
+  const [musicFeedback, setMusicFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<ApiErrorPayload | null>(null);
   const [batchRenderNotice, setBatchRenderNotice] = useState<string | null>(
     null,
@@ -535,6 +608,7 @@ export function RoughCutTimeline({
   const [historyExpanded, setHistoryExpanded] = useState<boolean>(true);
 
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const importMusicInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setOverridesByShotId({});
@@ -543,6 +617,24 @@ export function RoughCutTimeline({
     setIncludeAudioTrack(true);
     setAudioCrossfadeMs(150);
     setNormalizeLoudness(true);
+    setThreeStemExpanded(true);
+    setSelectedVoiceId(DEFAULT_KOKORO_VOICE_ID);
+    setVoiceTouched(false);
+    setVoiceoverScript("");
+    setSelectedVoiceoverAssetId("");
+    setMusicPrompt("");
+    setSelectedMusicAssetId("");
+    setMusicGainDb(DEFAULT_MUSIC_GAIN_DB);
+    setMusicGainTouched(false);
+    setDuckingDb(DEFAULT_DUCKING_DB);
+    setDuckingTouched(false);
+    setTargetLufs(DEFAULT_TARGET_LUFS);
+    setTargetLufsTouched(false);
+    setBurnSubtitles(false);
+    setSubtitleSrt("");
+    setLocalAudioAssets([]);
+    setVoiceoverFeedback(null);
+    setMusicFeedback(null);
     setActionError(null);
     setBatchRenderNotice(null);
     setLastExportResult(null);
@@ -556,7 +648,86 @@ export function RoughCutTimeline({
     enabled: Boolean(projectId),
   });
 
+  const voicesQuery = useQuery({
+    queryKey: ["audio", "voices"],
+    queryFn: async ({ signal }) => {
+      try {
+        const result = await listVoices(signal);
+        return result.voices.length > 0
+          ? result
+          : { ...result, voices: [...DEFAULT_KOKORO_VOICES] };
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") {
+          throw error;
+        }
+        return {
+          voices: [...DEFAULT_KOKORO_VOICES],
+          engine_installed: false,
+          default_voice_id: DEFAULT_KOKORO_VOICE_ID,
+        };
+      }
+    },
+    enabled: Boolean(projectId),
+    staleTime: 60_000,
+    retry: false,
+  });
+
   const timeline = timelineQuery.data ?? null;
+
+  const availableVoices = useMemo<readonly VoiceProfile[]>(() => {
+    const loaded = voicesQuery.data?.voices;
+    return loaded && loaded.length > 0 ? loaded : DEFAULT_KOKORO_VOICES;
+  }, [voicesQuery.data?.voices]);
+
+  const effectiveVoiceId = useMemo(() => {
+    const preferred = voiceTouched
+      ? selectedVoiceId
+      : (voicesQuery.data?.default_voice_id ?? selectedVoiceId);
+    if (availableVoices.some((voice) => voice.voice_id === preferred)) {
+      return preferred;
+    }
+    return availableVoices[0]?.voice_id ?? DEFAULT_KOKORO_VOICE_ID;
+  }, [
+    availableVoices,
+    selectedVoiceId,
+    voiceTouched,
+    voicesQuery.data?.default_voice_id,
+  ]);
+
+  const mergedAudioAssets = useMemo<Asset[]>(() => {
+    const seen = new Set<string>();
+    const combined: Asset[] = [];
+    for (const asset of [...localAudioAssets, ...(timeline?.audio_assets ?? [])]) {
+      if (!seen.has(asset.id)) {
+        seen.add(asset.id);
+        combined.push(asset);
+      }
+    }
+    return combined;
+  }, [localAudioAssets, timeline?.audio_assets]);
+
+  const voiceoverAssets = useMemo<Asset[]>(
+    () => mergedAudioAssets.filter((asset) => asset.kind === "voiceover"),
+    [mergedAudioAssets],
+  );
+
+  const musicAssets = useMemo<Asset[]>(
+    () => mergedAudioAssets.filter((asset) => asset.kind === "music"),
+    [mergedAudioAssets],
+  );
+
+  const selectedVoiceoverAsset = useMemo<Asset | null>(
+    () =>
+      voiceoverAssets.find((asset) => asset.id === selectedVoiceoverAssetId) ??
+      null,
+    [voiceoverAssets, selectedVoiceoverAssetId],
+  );
+
+  const selectedMusicAsset = useMemo<Asset | null>(
+    () =>
+      musicAssets.find((asset) => asset.id === selectedMusicAssetId) ?? null,
+    [musicAssets, selectedMusicAssetId],
+  );
 
   const exportFps: ExportFps = useMemo(() => {
     if (userFpsOverride !== null) {
@@ -753,6 +924,104 @@ export function RoughCutTimeline({
     },
   });
 
+  const voiceoverMutation = useMutation({
+    mutationFn: (variables: {
+      targetProjectId: string;
+      script: string;
+      voiceId: string;
+    }) =>
+      synthesizeVoiceover(variables.targetProjectId, {
+        script: variables.script,
+        voice_id: variables.voiceId,
+      }),
+    onSuccess: (result, variables) => {
+      setActionError(null);
+      setLocalAudioAssets((prev) => [
+        result.asset,
+        ...prev.filter((item) => item.id !== result.asset.id),
+      ]);
+      setSelectedVoiceoverAssetId(result.asset.id);
+      if (result.srt_text.trim().length > 0) {
+        setSubtitleSrt(result.srt_text);
+      }
+      const durationMs =
+        result.duration_sec > 0
+          ? Math.round(result.duration_sec * 1000)
+          : (result.asset.duration_ms ?? 0);
+      const durationLabel = formatSeconds(durationMs);
+      setVoiceoverFeedback(
+        result.srt_text.trim().length > 0
+          ? `Voiceover ready (${durationLabel}) and SRT captions populated.`
+          : `Voiceover ready (${durationLabel}).`,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["timeline", variables.targetProjectId],
+      });
+    },
+    onError: (error) => {
+      setVoiceoverFeedback(null);
+      setActionError(toApiErrorPayload(error));
+    },
+  });
+
+  const uploadMusicMutation = useMutation({
+    mutationFn: (variables: { targetProjectId: string; file: File }) =>
+      uploadProjectAudio(variables.targetProjectId, variables.file, "music"),
+    onSuccess: (asset, variables) => {
+      setActionError(null);
+      setLocalAudioAssets((prev) => [
+        asset,
+        ...prev.filter((item) => item.id !== asset.id),
+      ]);
+      setSelectedMusicAssetId(asset.id);
+      const uploadedName = extractFilename(
+        asset.rel_path,
+        variables.file.name,
+      );
+      setMusicFeedback(`Imported soundtrack "${uploadedName}".`);
+      void queryClient.invalidateQueries({
+        queryKey: ["timeline", variables.targetProjectId],
+      });
+    },
+    onError: (error) => {
+      setMusicFeedback(null);
+      setActionError(toApiErrorPayload(error));
+    },
+  });
+
+  const generateMusicMutation = useMutation({
+    mutationFn: (variables: {
+      targetProjectId: string;
+      prompt: string;
+      durationSec: number;
+    }) =>
+      generateMusicScore(variables.targetProjectId, {
+        prompt: variables.prompt,
+        duration_sec: variables.durationSec,
+      }),
+    onSuccess: (result, variables) => {
+      setActionError(null);
+      setLocalAudioAssets((prev) => [
+        result.asset,
+        ...prev.filter((item) => item.id !== result.asset.id),
+      ]);
+      setSelectedMusicAssetId(result.asset.id);
+      const durationMs =
+        result.duration_sec > 0
+          ? Math.round(result.duration_sec * 1000)
+          : (result.asset.duration_ms ?? 0);
+      const durationLabel = formatSeconds(durationMs);
+      setMusicFeedback(`Generated ACE-Step 1.5 score (${durationLabel}).`);
+      void queryClient.invalidateQueries({
+        queryKey: ["timeline", variables.targetProjectId],
+      });
+    },
+    onError: (error) => {
+      setMusicFeedback(null);
+      setActionError(toApiErrorPayload(error));
+    },
+  });
+
   const handleMoveShot = useCallback(
     (index: number, direction: -1 | 1) => {
       if (!projectId || !timeline) {
@@ -890,17 +1159,47 @@ export function RoughCutTimeline({
     }));
     const trimmedTitle =
       reelTitle.trim().slice(0, MAX_REEL_TITLE_LENGTH) || "rough_cut";
+
+    const payload: TimelineExportRequest = {
+      clips,
+      title: trimmedTitle,
+      fps: exportFps,
+      include_audio_track: includeAudioTrack,
+      preserve_clip_audio: includeAudioTrack,
+      audio_crossfade_ms: includeAudioTrack ? audioCrossfadeMs : 0,
+      normalize_loudness: includeAudioTrack ? normalizeLoudness : false,
+    };
+
+    const hasVoiceoverStem = selectedVoiceoverAssetId.length > 0;
+    const hasMusicStem = selectedMusicAssetId.length > 0;
+    const trimmedSrt = subtitleSrt.trim();
+    const hasSubtitles = trimmedSrt.length > 0;
+
+    if (hasVoiceoverStem) {
+      payload.voiceover_asset_id = selectedVoiceoverAssetId;
+    }
+    if (hasMusicStem) {
+      payload.music_asset_id = selectedMusicAssetId;
+    }
+    if (hasMusicStem || musicGainTouched) {
+      payload.music_gain_db = musicGainDb;
+    }
+    if (hasVoiceoverStem || hasMusicStem || duckingTouched) {
+      payload.ducking_db = duckingDb;
+    }
+    if (hasVoiceoverStem || hasMusicStem || targetLufsTouched) {
+      payload.target_lufs = targetLufs;
+    }
+    if (hasSubtitles) {
+      payload.subtitle_srt = subtitleSrt;
+    }
+    if (burnSubtitles || hasSubtitles) {
+      payload.burn_subtitles = burnSubtitles;
+    }
+
     exportMutation.mutate({
       targetProjectId: projectId,
-      payload: {
-        clips,
-        title: trimmedTitle,
-        fps: exportFps,
-        include_audio_track: includeAudioTrack,
-        preserve_clip_audio: includeAudioTrack,
-        audio_crossfade_ms: includeAudioTrack ? audioCrossfadeMs : 0,
-        normalize_loudness: includeAudioTrack ? normalizeLoudness : false,
-      },
+      payload,
     });
   }, [
     projectId,
@@ -910,8 +1209,61 @@ export function RoughCutTimeline({
     includeAudioTrack,
     audioCrossfadeMs,
     normalizeLoudness,
+    selectedVoiceoverAssetId,
+    selectedMusicAssetId,
+    musicGainDb,
+    musicGainTouched,
+    duckingDb,
+    duckingTouched,
+    targetLufs,
+    targetLufsTouched,
+    subtitleSrt,
+    burnSubtitles,
     exportMutation,
   ]);
+
+  const handleSynthesizeVoiceover = useCallback(() => {
+    const trimmed = voiceoverScript.trim();
+    if (!projectId || trimmed.length === 0 || voiceoverMutation.isPending) {
+      return;
+    }
+    setVoiceoverFeedback(null);
+    voiceoverMutation.mutate({
+      targetProjectId: projectId,
+      script: trimmed,
+      voiceId: effectiveVoiceId,
+    });
+  }, [projectId, voiceoverScript, effectiveVoiceId, voiceoverMutation]);
+
+  const handleImportMusicChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!projectId || !file || uploadMusicMutation.isPending) {
+        return;
+      }
+      setMusicFeedback(null);
+      uploadMusicMutation.mutate({ targetProjectId: projectId, file });
+    },
+    [projectId, uploadMusicMutation],
+  );
+
+  const handleGenerateMusicScore = useCallback(() => {
+    const trimmed = musicPrompt.trim();
+    if (!projectId || trimmed.length === 0 || generateMusicMutation.isPending) {
+      return;
+    }
+    const targetDurationSec = Math.max(
+      5,
+      Math.min(180, Math.round(totalTrimmedDurationMs / 1000) || 15),
+    );
+    setMusicFeedback(null);
+    generateMusicMutation.mutate({
+      targetProjectId: projectId,
+      prompt: trimmed,
+      durationSec: targetDurationSec,
+    });
+  }, [projectId, musicPrompt, totalTrimmedDurationMs, generateMusicMutation]);
 
   const handleBatchRenderStoryboard = useCallback(() => {
     if (!projectId || resolvedShots.length === 0) {
@@ -1371,7 +1723,7 @@ export function RoughCutTimeline({
                   className="h-4 w-4 shrink-0 rounded border-white/20 bg-[#08090C] accent-[#E05A2B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] focus-visible:ring-1 focus-visible:ring-[#ECEEF2]"
                 />
                 <span className="min-w-0 leading-snug">
-                  Normalize clip loudness (-18 LUFS)
+                  Normalize clip loudness ({targetLufs} LUFS)
                 </span>
               </label>
               <p
@@ -1382,6 +1734,527 @@ export function RoughCutTimeline({
               </p>
             </div>
           )}
+
+          {/* 3-STEM SOUND MIX & SUBTITLES STUDIO PANEL */}
+          <div
+            data-testid="timeline-three-stem-panel"
+            className="mt-3 overflow-hidden rounded-xl border border-white/[0.07] bg-[#0B0C10]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-[#111318]/90 px-3.5 py-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <SlidersHorizontal
+                  className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]"
+                  aria-hidden="true"
+                />
+                <h2 className="text-xs font-semibold tracking-[0.01em] text-[#ECEEF2]">
+                  3-Stem Sound Mix &amp; Subtitles
+                </h2>
+                {selectedVoiceoverAsset && (
+                  <span className="inline-flex items-center rounded-md border border-[#3FB97C]/30 bg-[#3FB97C]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#A7E6C4]">
+                    VO Ready
+                  </span>
+                )}
+                {selectedMusicAsset && (
+                  <span className="inline-flex items-center rounded-md border border-[#E05A2B]/35 bg-[#E05A2B]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#F59B7A]">
+                    Music Ready
+                  </span>
+                )}
+                {subtitleSrt.trim().length > 0 && (
+                  <span className="inline-flex items-center rounded-md border border-white/[0.14] bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-[#D5DAE5]">
+                    SRT Ready
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-testid="timeline-three-stem-toggle"
+                aria-expanded={threeStemExpanded}
+                aria-controls={threeStemBodyId}
+                aria-label={
+                  threeStemExpanded
+                    ? "Collapse 3-Stem Sound Mix & Subtitles panel"
+                    : "Expand 3-Stem Sound Mix & Subtitles panel"
+                }
+                onClick={() => setThreeStemExpanded((open) => !open)}
+                className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium text-[#9AA0AE] transition-colors hover:bg-white/[0.05] hover:text-[#ECEEF2] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] sm:min-h-[30px] sm:min-w-[30px]"
+              >
+                <span className="hidden sm:inline">
+                  {threeStemExpanded ? "Hide" : "Show"}
+                </span>
+                {threeStemExpanded ? (
+                  <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+
+            {threeStemExpanded && (
+              <div
+                id={threeStemBodyId}
+                className="grid grid-cols-1 gap-3.5 p-3.5 lg:grid-cols-3"
+              >
+                {/* STEM 1: VOICEOVER (KOKORO-82M) */}
+                <div className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#111318] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Mic
+                        className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]"
+                        aria-hidden="true"
+                      />
+                      <h3 className="truncate text-xs font-semibold text-[#ECEEF2]">
+                        Voiceover Stem
+                      </h3>
+                    </div>
+                    <span className="font-mono-tabular shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[#9CA3B2]">
+                      Kokoro-82M CPU
+                    </span>
+                  </div>
+
+                  <div className="min-w-0 space-y-1">
+                    <label
+                      htmlFor={voiceSelectId}
+                      className="block text-[11px] font-medium text-[#9CA3B2]"
+                    >
+                      Narrator Voice
+                    </label>
+                    <select
+                      id={voiceSelectId}
+                      data-testid="timeline-voice-select"
+                      value={effectiveVoiceId}
+                      onChange={(event) => {
+                        setSelectedVoiceId(event.target.value);
+                        setVoiceTouched(true);
+                      }}
+                      style={{ colorScheme: "dark" }}
+                      className={NATIVE_SELECT_CLASSES}
+                    >
+                      {availableVoices.map((voice) => (
+                        <option key={voice.voice_id} value={voice.voice_id}>
+                          {`${voice.name} (${voice.accent} ${voice.gender}) - ${voice.style}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="min-w-0 space-y-1">
+                    <label
+                      htmlFor={voiceoverScriptId}
+                      className="block text-[11px] font-medium text-[#9CA3B2]"
+                    >
+                      Narration Script
+                    </label>
+                    <textarea
+                      id={voiceoverScriptId}
+                      data-testid="timeline-voiceover-script"
+                      rows={3}
+                      value={voiceoverScript}
+                      onChange={(event) =>
+                        setVoiceoverScript(event.target.value)
+                      }
+                      placeholder="Write narration lines to synthesize with Kokoro-82M and auto-generate timed SRT subtitles..."
+                      className="min-h-[72px] w-full min-w-0 resize-y rounded-lg border border-white/[0.08] bg-[#0B0C10] px-3 py-2 text-xs leading-relaxed text-[#ECEEF2] placeholder:text-[#7C8496] transition-colors hover:border-white/[0.16] focus:border-[#E05A2B]/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]"
+                    />
+                  </div>
+
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    fullWidth
+                    data-testid="timeline-synthesize-voiceover-btn"
+                    loading={voiceoverMutation.isPending}
+                    disabled={
+                      !projectId ||
+                      voiceoverScript.trim().length === 0 ||
+                      voiceoverMutation.isPending
+                    }
+                    onClick={handleSynthesizeVoiceover}
+                    leftIcon={
+                      <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                    }
+                    className="min-h-[44px] rounded-lg border-[#E05A2B]/40 bg-[#E05A2B]/14 text-[#F5B197] enabled:hover:border-[#E05A2B]/70 enabled:hover:bg-[#E05A2B]/22 enabled:hover:text-white sm:min-h-[34px]"
+                  >
+                    Synthesize Voiceover
+                  </Button>
+
+                  <div className="min-w-0 space-y-1">
+                    <label
+                      htmlFor={voiceoverAssetSelectId}
+                      className="block text-[11px] font-medium text-[#9CA3B2]"
+                    >
+                      Project Voiceover Track ({voiceoverAssets.length})
+                    </label>
+                    <select
+                      id={voiceoverAssetSelectId}
+                      data-testid="timeline-voiceover-asset-select"
+                      value={selectedVoiceoverAssetId}
+                      onChange={(event) =>
+                        setSelectedVoiceoverAssetId(event.target.value)
+                      }
+                      style={{ colorScheme: "dark" }}
+                      className={NATIVE_SELECT_CLASSES}
+                    >
+                      <option value="">None (No voiceover stem)</option>
+                      {voiceoverAssets.map((asset) => {
+                        const label = extractFilename(
+                          asset.rel_path,
+                          `${asset.id}.wav`,
+                        );
+                        const dur =
+                          asset.duration_ms !== null && asset.duration_ms > 0
+                            ? ` (${formatSeconds(asset.duration_ms)})`
+                            : "";
+                        return (
+                          <option key={asset.id} value={asset.id}>
+                            {`${label}${dur}`}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  {selectedVoiceoverAsset && (
+                    <div className="min-w-0 space-y-1 rounded-lg border border-white/[0.06] bg-[#0B0C10] p-2">
+                      <span className="block truncate text-[10px] font-medium text-[#A7E6C4]">
+                        {extractFilename(
+                          selectedVoiceoverAsset.rel_path,
+                          selectedVoiceoverAsset.id,
+                        )}
+                      </span>
+                      <audio
+                        data-testid="timeline-voiceover-audio-preview"
+                        controls
+                        preload="metadata"
+                        src={selectedVoiceoverAsset.media_url}
+                        className="h-9 w-full max-w-full"
+                      />
+                    </div>
+                  )}
+
+                  {voiceoverFeedback && (
+                    <p
+                      aria-live="polite"
+                      className="text-[11px] leading-snug text-[#A7E6C4]"
+                    >
+                      {voiceoverFeedback}
+                    </p>
+                  )}
+                </div>
+
+                {/* STEM 2: BACKGROUND MUSIC (UPLOAD OR ACE-STEP 1.5) */}
+                <div className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#111318] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Music
+                        className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]"
+                        aria-hidden="true"
+                      />
+                      <h3 className="truncate text-xs font-semibold text-[#ECEEF2]">
+                        Background Music Stem
+                      </h3>
+                    </div>
+                    <span className="font-mono-tabular shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[#9CA3B2]">
+                      ACE-Step 1.5
+                    </span>
+                  </div>
+
+                  <div>
+                    <input
+                      ref={importMusicInputRef}
+                      type="file"
+                      accept=".mp3,.wav,.flac,.m4a,.ogg,.aac,audio/mpeg,audio/wav,audio/x-wav,audio/flac,audio/ogg,audio/mp4,audio/aac"
+                      data-testid="timeline-import-music-input"
+                      aria-label="Import Soundtrack (.mp3/.wav)"
+                      tabIndex={-1}
+                      disabled={!projectId || uploadMusicMutation.isPending}
+                      onChange={handleImportMusicChange}
+                      className="sr-only"
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      fullWidth
+                      loading={uploadMusicMutation.isPending}
+                      disabled={!projectId || uploadMusicMutation.isPending}
+                      onClick={() => importMusicInputRef.current?.click()}
+                      leftIcon={
+                        <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      }
+                      className="min-h-[44px] rounded-lg border-white/[0.10] bg-[#0B0C10] text-[#ECEEF2] enabled:hover:border-white/[0.18] enabled:hover:bg-[#191D26] sm:min-h-[34px]"
+                    >
+                      Import Soundtrack (.mp3/.wav)
+                    </Button>
+                  </div>
+
+                  <div className="min-w-0 space-y-1">
+                    <label
+                      htmlFor={musicPromptId}
+                      className="block text-[11px] font-medium text-[#9CA3B2]"
+                    >
+                      Music Score Prompt
+                    </label>
+                    <input
+                      id={musicPromptId}
+                      data-testid="timeline-music-prompt"
+                      type="text"
+                      value={musicPrompt}
+                      onChange={(event) => setMusicPrompt(event.target.value)}
+                      placeholder="Atmospheric synth pulse, cello ostinato, subtle rain..."
+                      className={TEXT_INPUT_CLASSES}
+                    />
+                  </div>
+
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    fullWidth
+                    data-testid="timeline-generate-music-btn"
+                    loading={generateMusicMutation.isPending}
+                    disabled={
+                      !projectId ||
+                      musicPrompt.trim().length === 0 ||
+                      generateMusicMutation.isPending
+                    }
+                    onClick={handleGenerateMusicScore}
+                    leftIcon={
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    }
+                    className="min-h-[44px] rounded-lg border-[#E05A2B]/40 bg-[#E05A2B]/14 text-[#F5B197] enabled:hover:border-[#E05A2B]/70 enabled:hover:bg-[#E05A2B]/22 enabled:hover:text-white sm:min-h-[34px]"
+                  >
+                    Generate Score (ACE-Step 1.5)
+                  </Button>
+
+                  <div className="min-w-0 space-y-1">
+                    <label
+                      htmlFor={musicAssetSelectId}
+                      className="block text-[11px] font-medium text-[#9CA3B2]"
+                    >
+                      Project Music Track ({musicAssets.length})
+                    </label>
+                    <select
+                      id={musicAssetSelectId}
+                      data-testid="timeline-music-asset-select"
+                      value={selectedMusicAssetId}
+                      onChange={(event) =>
+                        setSelectedMusicAssetId(event.target.value)
+                      }
+                      style={{ colorScheme: "dark" }}
+                      className={NATIVE_SELECT_CLASSES}
+                    >
+                      <option value="">None (No background music)</option>
+                      {musicAssets.map((asset) => {
+                        const label = extractFilename(
+                          asset.rel_path,
+                          `${asset.id}.wav`,
+                        );
+                        const dur =
+                          asset.duration_ms !== null && asset.duration_ms > 0
+                            ? ` (${formatSeconds(asset.duration_ms)})`
+                            : "";
+                        return (
+                          <option key={asset.id} value={asset.id}>
+                            {`${label}${dur}`}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  <div className="min-w-0 space-y-1 rounded-lg border border-white/[0.06] bg-[#0B0C10] px-3 py-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <label
+                        htmlFor={musicGainSliderId}
+                        className="font-medium text-[#9CA3B2]"
+                      >
+                        Music Level
+                      </label>
+                      <span className="font-mono-tabular font-semibold text-[#ECEEF2]">
+                        {musicGainDb} dB
+                      </span>
+                    </div>
+                    <input
+                      id={musicGainSliderId}
+                      data-testid="timeline-music-gain-slider"
+                      type="range"
+                      min={MIN_MUSIC_GAIN_DB}
+                      max={MAX_MUSIC_GAIN_DB}
+                      step={1}
+                      value={musicGainDb}
+                      aria-label="Music Level in dB"
+                      onChange={(event) => {
+                        const parsed = Number.parseInt(event.target.value, 10);
+                        if (Number.isFinite(parsed)) {
+                          setMusicGainDb(
+                            clamp(parsed, MIN_MUSIC_GAIN_DB, MAX_MUSIC_GAIN_DB),
+                          );
+                          setMusicGainTouched(true);
+                        }
+                      }}
+                      className="h-11 w-full cursor-pointer accent-[#E05A2B] sm:h-5"
+                    />
+                    <div className="font-mono-tabular flex justify-between text-[10px] text-[#7C8496]">
+                      <span>-24 dB Bed</span>
+                      <span>0 dB Full</span>
+                    </div>
+                  </div>
+
+                  {selectedMusicAsset && (
+                    <div className="min-w-0 space-y-1 rounded-lg border border-white/[0.06] bg-[#0B0C10] p-2">
+                      <span className="block truncate text-[10px] font-medium text-[#F5B197]">
+                        {extractFilename(
+                          selectedMusicAsset.rel_path,
+                          selectedMusicAsset.id,
+                        )}
+                      </span>
+                      <audio
+                        data-testid="timeline-music-audio-preview"
+                        controls
+                        preload="metadata"
+                        src={selectedMusicAsset.media_url}
+                        className="h-9 w-full max-w-full"
+                      />
+                    </div>
+                  )}
+
+                  {musicFeedback && (
+                    <p
+                      aria-live="polite"
+                      className="text-[11px] leading-snug text-[#A7E6C4]"
+                    >
+                      {musicFeedback}
+                    </p>
+                  )}
+                </div>
+
+                {/* STEM 3: AUTO-DUCKING, LOUDNESS TARGET & SUBTITLES */}
+                <div className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-white/[0.06] bg-[#111318] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Subtitles
+                        className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]"
+                        aria-hidden="true"
+                      />
+                      <h3 className="truncate text-xs font-semibold text-[#ECEEF2]">
+                        Auto-Ducking &amp; Subtitles
+                      </h3>
+                    </div>
+                    <span className="font-mono-tabular shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[#9CA3B2]">
+                      SRT / FFmpeg
+                    </span>
+                  </div>
+
+                  <div className="min-w-0 space-y-1">
+                    <label
+                      htmlFor={duckingSelectId}
+                      className="block text-[11px] font-medium text-[#9CA3B2]"
+                    >
+                      Auto-Ducking
+                    </label>
+                    <select
+                      id={duckingSelectId}
+                      data-testid="timeline-ducking-select"
+                      value={duckingDb}
+                      onChange={(event) => {
+                        const parsed = Number.parseInt(event.target.value, 10);
+                        if (Number.isFinite(parsed)) {
+                          setDuckingDb(parsed);
+                          setDuckingTouched(true);
+                        }
+                      }}
+                      style={{ colorScheme: "dark" }}
+                      className={NATIVE_SELECT_CLASSES}
+                    >
+                      {DUCKING_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="min-w-0 space-y-1">
+                    <label
+                      htmlFor={targetLufsSelectId}
+                      className="block text-[11px] font-medium text-[#9CA3B2]"
+                    >
+                      Loudness Target
+                    </label>
+                    <select
+                      id={targetLufsSelectId}
+                      data-testid="timeline-target-lufs-select"
+                      value={targetLufs}
+                      onChange={(event) => {
+                        const parsed = Number.parseInt(event.target.value, 10);
+                        if (Number.isFinite(parsed)) {
+                          setTargetLufs(parsed);
+                          setTargetLufsTouched(true);
+                        }
+                      }}
+                      style={{ colorScheme: "dark" }}
+                      className={NATIVE_SELECT_CLASSES}
+                    >
+                      {TARGET_LUFS_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label
+                    htmlFor={burnSubtitlesCheckboxId}
+                    className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-xs font-medium text-[#ECEEF2] transition-colors hover:border-white/[0.16] sm:min-h-[36px]"
+                  >
+                    <span className="min-w-0 leading-snug">
+                      Burn-In Subtitles
+                    </span>
+                    <input
+                      id={burnSubtitlesCheckboxId}
+                      data-testid="timeline-burn-subtitles-toggle"
+                      type="checkbox"
+                      checked={burnSubtitles}
+                      onChange={(event) =>
+                        setBurnSubtitles(event.target.checked)
+                      }
+                      className="h-4 w-4 shrink-0 rounded border-white/20 bg-[#08090C] accent-[#E05A2B]"
+                    />
+                  </label>
+
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor={subtitleSrtId}
+                        className="block text-[11px] font-medium text-[#9CA3B2]"
+                      >
+                        Subtitle Track (.srt)
+                      </label>
+                      {subtitleSrt.trim().length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSubtitleSrt("")}
+                          className="text-[11px] font-medium text-[#9CA3B2] transition-colors hover:text-[#ECEEF2] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      id={subtitleSrtId}
+                      data-testid="timeline-subtitle-srt-textarea"
+                      rows={5}
+                      value={subtitleSrt}
+                      onChange={(event) => setSubtitleSrt(event.target.value)}
+                      placeholder={
+                        "1\n00:00:00,000 --> 00:00:03,500\nSubtitles populate after voiceover synthesis or manual entry."
+                      }
+                      className="font-mono-tabular min-h-[104px] w-full min-w-0 resize-y rounded-lg border border-white/[0.08] bg-[#0B0C10] px-3 py-2 text-[11px] leading-relaxed text-[#ECEEF2] placeholder:text-[#7C8496] transition-colors hover:border-white/[0.16] focus:border-[#E05A2B]/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B]"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
 
           {playableClipCount === 0 && resolvedShots.length > 0 && (
             <p className="mt-2.5 flex items-center gap-2 text-xs text-[#F0C05E]">
@@ -1559,7 +2432,12 @@ export function RoughCutTimeline({
                 </div>
                 {(lastExportResult.loudness_normalized === true ||
                   (typeof lastExportResult.av_sync_delta_ms === "number" &&
-                    Number.isFinite(lastExportResult.av_sync_delta_ms))) && (
+                    Number.isFinite(lastExportResult.av_sync_delta_ms)) ||
+                  lastExportResult.has_voiceover === true ||
+                  lastExportResult.has_music === true ||
+                  lastExportResult.ducking_applied === true ||
+                  lastExportResult.subtitles_burned === true ||
+                  Boolean(lastExportResult.srt_url)) && (
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     {lastExportResult.loudness_normalized === true && (
                       <span
@@ -1583,12 +2461,59 @@ export function RoughCutTimeline({
                           {`A/V Sync ${Math.round(lastExportResult.av_sync_delta_ms)}ms`}
                         </span>
                       )}
+                    {lastExportResult.has_voiceover === true && (
+                      <span
+                        data-testid="timeline-export-voiceover-badge"
+                        className="inline-flex items-center rounded-md border border-white/[0.14] bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium leading-4 text-[#ECEEF2]"
+                      >
+                        Voiceover
+                      </span>
+                    )}
+                    {lastExportResult.has_music === true && (
+                      <span
+                        data-testid="timeline-export-music-badge"
+                        className="inline-flex items-center rounded-md border border-white/[0.14] bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium leading-4 text-[#ECEEF2]"
+                      >
+                        Music
+                      </span>
+                    )}
+                    {lastExportResult.ducking_applied === true && (
+                      <span
+                        data-testid="timeline-export-ducked-badge"
+                        className="inline-flex items-center rounded-md border border-[#E05A2B]/40 bg-[#E05A2B]/15 px-2 py-0.5 text-[11px] font-medium leading-4 text-[#F5B197]"
+                      >
+                        Auto-Ducked
+                      </span>
+                    )}
+                    {(lastExportResult.subtitles_burned === true ||
+                      Boolean(lastExportResult.srt_url)) && (
+                      <span
+                        data-testid="timeline-export-subtitles-badge"
+                        className="inline-flex items-center rounded-md border border-[#3FB97C]/35 bg-[#3FB97C]/12 px-2 py-0.5 text-[11px] font-medium leading-4 text-[#A7E6C4]"
+                      >
+                        Subtitles
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {lastExportResult.srt_url && (
+                <a
+                  href={lastExportResult.srt_url}
+                  download={`${sanitizeDownloadTitle(reelTitle)}.srt`}
+                  data-testid="timeline-download-srt-link"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-white/[0.14] bg-[#0B0C10] px-3 py-1.5 text-xs font-medium leading-none text-[#ECEEF2] transition-colors hover:border-white/[0.24] hover:bg-[#191D26] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] sm:min-h-[34px]"
+                >
+                  <Download
+                    className="h-3.5 w-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>Download .srt</span>
+                </a>
+              )}
               <a
                 href={lastExportResult.download_url}
                 download={extractFilename(

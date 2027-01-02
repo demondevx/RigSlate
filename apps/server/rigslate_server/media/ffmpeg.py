@@ -25,6 +25,12 @@ except ImportError:
     _pil_image_cms = None  # type: ignore[assignment]
 
 from rigslate_server.errors import RigSlateError
+from rigslate_server.media.subtitles import (
+    SubtitleSegment,
+    parse_srt,
+    render_subtitle_overlay_png,
+    write_srt_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +64,18 @@ _CMS_THREAD_LOCAL = threading.local()
 MAX_REEL_CLIPS = 100
 _REEL_CHUNK_CLIP_LIMIT = 12
 _REEL_PROBE_CONCURRENCY = 8
+DEFAULT_MUSIC_GAIN_DB = -12.0
+DEFAULT_SFX_GAIN_DB = -6.0
+MIN_STEM_GAIN_DB = -36.0
+MAX_STEM_GAIN_DB = 6.0
+DEFAULT_DUCKING_DB = -10.0
+MIN_DUCKING_DB = -24.0
+MAX_DUCKING_DB = 0.0
+DUCKING_DISABLE_THRESHOLD_DB = -0.5
+DEFAULT_TARGET_LUFS = -16.0
+MIN_TARGET_LUFS = -24.0
+MAX_TARGET_LUFS = -12.0
+_SUBTITLE_OVERLAY_CHUNK_SIZE = 24
 _MEAN_VOLUME_RE = re.compile(
     r"mean_volume:\s*([-+]?(?:\d+(?:\.\d+)?|inf))\s*dB",
     re.IGNORECASE,
@@ -71,6 +89,7 @@ PROJECT_SUBDIRS: tuple[str, ...] = (
     "inputs/frames",
     "inputs/characters",
     "inputs/videos",
+    "inputs/audio",
     "takes",
     "exports",
 )
@@ -2279,6 +2298,601 @@ async def _align_reel_av_if_needed(
         raise
 
 
+def _clamp_finite_float(
+    value: float,
+    *,
+    field_name: str,
+    min_val: float,
+    max_val: float,
+) -> float:
+    if isinstance(value, bool):
+        raise RigSlateError(
+            f"Export parameter '{field_name}' must be a finite number (got {value!r}).",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Export Settings",
+        )
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError) as exc:
+        raise RigSlateError(
+            f"Export parameter '{field_name}' must be a finite number (got {value!r}).",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Export Settings",
+        ) from exc
+    if not math.isfinite(numeric):
+        raise RigSlateError(
+            f"Export parameter '{field_name}' must be finite (got {value!r}).",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Export Settings",
+        )
+    return round(min(max_val, max(min_val, numeric)), 4)
+
+
+def _compute_sidechain_duck_params(ducking_db: float) -> tuple[float, float]:
+    """Map target narration ducking depth (dB) to FFmpeg sidechaincompress ratio and level_sc."""
+    duck_depth = max(0.5, min(abs(MIN_DUCKING_DB), abs(ducking_db)))
+    # Typical narration RMS sits around -18 dBFS, about 16 dB above threshold=0.02 (-34 dBFS).
+    reference_overshoot_db = 16.0
+    if duck_depth <= 15.0:
+        ratio = round(
+            min(20.0, max(1.05, 1.0 / (1.0 - (duck_depth / reference_overshoot_db)))),
+            3,
+        )
+        return (ratio, 1.0)
+    ratio = 20.0
+    needed_overshoot = duck_depth / (1.0 - (1.0 / ratio))
+    extra_db = max(0.0, needed_overshoot - reference_overshoot_db)
+    level_sc = round(min(4.0, 10.0 ** (extra_db / 20.0)), 3)
+    return (ratio, level_sc)
+
+
+def _build_three_stem_filter_complex(
+    *,
+    video_dur: float,
+    has_clip_sfx: bool,
+    vo_input_idx: int | None,
+    music_input_idx: int | None,
+    sfx_gain_db: float,
+    music_gain_db: float,
+    ducking_db: float,
+    target_lufs: float,
+    apply_loudnorm: bool,
+    use_sidechain: bool = True,
+) -> tuple[str, bool]:
+    """Build FFmpeg filter_complex graph for 3-stem narration, music, and SFX mastering."""
+    filters: list[str] = []
+
+    if has_clip_sfx:
+        filters.append(
+            "[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"volume={sfx_gain_db:.2f}dB,"
+            f"apad=whole_dur={video_dur:.6f},atrim=0:{video_dur:.6f},asetpts=PTS-STARTPTS[sfx]"
+        )
+
+    if music_input_idx is not None:
+        fade_in_dur = round(min(0.4, video_dur * 0.25), 3)
+        fade_out_dur = round(min(0.8, video_dur * 0.4), 3)
+        fade_out_start = round(max(0.0, video_dur - fade_out_dur), 3)
+        music_chain = (
+            f"[{music_input_idx}:a]aresample=48000,"
+            "aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"apad=whole_dur={video_dur:.6f},atrim=0:{video_dur:.6f},asetpts=PTS-STARTPTS"
+        )
+        if fade_in_dur >= 0.01:
+            music_chain += f",afade=t=in:st=0:d={fade_in_dur:.3f}"
+        if fade_out_dur >= 0.01:
+            music_chain += f",afade=t=out:st={fade_out_start:.3f}:d={fade_out_dur:.3f}"
+        music_chain += f",volume={music_gain_db:.2f}dB[music]"
+        filters.append(music_chain)
+
+    has_bed = False
+    if has_clip_sfx and music_input_idx is not None:
+        filters.append(
+            "[sfx][music]amix=inputs=2:duration=first:normalize=0,asetpts=PTS-STARTPTS[bed]"
+        )
+        has_bed = True
+    elif has_clip_sfx:
+        filters.append("[sfx]anull[bed]")
+        has_bed = True
+    elif music_input_idx is not None:
+        filters.append("[music]anull[bed]")
+        has_bed = True
+
+    if vo_input_idx is not None:
+        filters.append(
+            f"[{vo_input_idx}:a]aresample=48000,"
+            "aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"apad=whole_dur={video_dur:.6f},atrim=0:{video_dur:.6f},asetpts=PTS-STARTPTS[vo]"
+        )
+
+    ducking_applied = (
+        vo_input_idx is not None and has_bed and ducking_db < DUCKING_DISABLE_THRESHOLD_DB
+    )
+
+    if vo_input_idx is not None and has_bed:
+        if ducking_applied and use_sidechain:
+            ratio, level_sc = _compute_sidechain_duck_params(ducking_db)
+            sc_opts = f"threshold=0.02:ratio={ratio:.3f}:attack=25:release=350:makeup=1:knee=2.828"
+            if level_sc > 1.0:
+                sc_opts += f":level_sc={level_sc:.3f}"
+            filters.append("[vo]asplit=2[vo_mix][vo_sc]")
+            filters.append(f"[bed][vo_sc]sidechaincompress={sc_opts}[bed_ducked]")
+            filters.append(
+                "[bed_ducked][vo_mix]amix=inputs=2:duration=first:normalize=0,"
+                "asetpts=PTS-STARTPTS[mixed]"
+            )
+        elif ducking_applied:
+            filters.append(f"[bed]volume={ducking_db:.2f}dB[bed_ducked]")
+            filters.append(
+                "[bed_ducked][vo]amix=inputs=2:duration=first:normalize=0,"
+                "asetpts=PTS-STARTPTS[mixed]"
+            )
+        else:
+            filters.append(
+                "[bed][vo]amix=inputs=2:duration=first:normalize=0,asetpts=PTS-STARTPTS[mixed]"
+            )
+    elif vo_input_idx is not None:
+        filters.append("[vo]anull[mixed]")
+    elif has_bed:
+        filters.append("[bed]anull[mixed]")
+    else:
+        filters.append(
+            f"anullsrc=r=48000:cl=stereo,atrim=0:{video_dur:.6f},asetpts=PTS-STARTPTS[mixed]"
+        )
+
+    if apply_loudnorm:
+        filters.append(
+            f"[mixed]loudnorm=I={target_lufs:.1f}:TP=-1.5:LRA=11,"
+            "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"apad=whole_dur={video_dur:.6f},atrim=0:{video_dur:.6f},"
+            "asetpts=PTS-STARTPTS[aout]"
+        )
+    else:
+        filters.append(
+            "[mixed]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"apad=whole_dur={video_dur:.6f},atrim=0:{video_dur:.6f},"
+            "asetpts=PTS-STARTPTS[aout]"
+        )
+
+    return (";".join(filters), ducking_applied)
+
+
+async def apply_three_stem_audio_mix(
+    video_path: Path,
+    dest_mp4: Path,
+    *,
+    voiceover_path: Path | None = None,
+    music_path: Path | None = None,
+    include_clip_sfx: bool = True,
+    music_gain_db: float = DEFAULT_MUSIC_GAIN_DB,
+    sfx_gain_db: float = DEFAULT_SFX_GAIN_DB,
+    ducking_db: float = DEFAULT_DUCKING_DB,
+    target_lufs: float = DEFAULT_TARGET_LUFS,
+    normalize_loudness: bool = True,
+) -> dict[str, Any]:
+    """Master 3-stem audio (voiceover, music score, clip SFX) with auto-ducking and loudnorm."""
+    if not await asyncio.to_thread(video_path.is_file):
+        raise FileNotFoundError(f"Video file does not exist: {video_path}")
+    if voiceover_path is not None and not await asyncio.to_thread(voiceover_path.is_file):
+        raise FileNotFoundError(f"Voiceover audio file does not exist: {voiceover_path}")
+    if music_path is not None and not await asyncio.to_thread(music_path.is_file):
+        raise FileNotFoundError(f"Music audio file does not exist: {music_path}")
+
+    clamped_music_gain_db = _clamp_finite_float(
+        music_gain_db,
+        field_name="music_gain_db",
+        min_val=MIN_STEM_GAIN_DB,
+        max_val=MAX_STEM_GAIN_DB,
+    )
+    clamped_sfx_gain_db = _clamp_finite_float(
+        sfx_gain_db,
+        field_name="sfx_gain_db",
+        min_val=MIN_STEM_GAIN_DB,
+        max_val=MAX_STEM_GAIN_DB,
+    )
+    clamped_ducking_db = _clamp_finite_float(
+        ducking_db,
+        field_name="ducking_db",
+        min_val=MIN_DUCKING_DB,
+        max_val=MAX_DUCKING_DB,
+    )
+    clamped_target_lufs = _clamp_finite_float(
+        target_lufs,
+        field_name="target_lufs",
+        min_val=MIN_TARGET_LUFS,
+        max_val=MAX_TARGET_LUFS,
+    )
+
+    ffmpeg_bin = _require_ffmpeg()
+    video_probe, av_sync = await asyncio.gather(
+        probe_media(video_path),
+        probe_av_sync(video_path),
+    )
+
+    video_dur = _parse_optional_positive_float(av_sync.get("video_duration_sec"))
+    if video_dur is None:
+        raw_duration_ms = video_probe.get("duration_ms")
+        if (
+            isinstance(raw_duration_ms, int)
+            and not isinstance(raw_duration_ms, bool)
+            and raw_duration_ms > 0
+        ):
+            video_dur = raw_duration_ms / 1000.0
+    if video_dur is None or video_dur <= 0.0:
+        raise RigSlateError(
+            f"Unable to determine positive video duration for {video_path.name}.",
+            error_code="MEDIA_PIPELINE_ERROR",
+            status_code=500,
+            primary_action="Inspect Media Logs",
+        )
+
+    has_clip_sfx = False
+    if include_clip_sfx and bool(av_sync.get("has_audio")):
+        clip_vol = await detect_audio_volume(video_path)
+        has_clip_sfx = bool(clip_vol.get("audible"))
+
+    vo_audible = False
+    if voiceover_path is not None:
+        vo_vol = await detect_audio_volume(voiceover_path)
+        if not bool(vo_vol.get("has_audio")):
+            raise RigSlateError(
+                f"Voiceover file does not contain a readable audio stream: {voiceover_path.name}",
+                error_code="INVALID_TIMELINE",
+                status_code=400,
+                primary_action="Check Voiceover Audio",
+            )
+        vo_audible = bool(vo_vol.get("audible"))
+
+    music_audible = False
+    music_needs_loop = False
+    if music_path is not None:
+        music_vol, music_sync, music_probe = await asyncio.gather(
+            detect_audio_volume(music_path),
+            probe_av_sync(music_path),
+            probe_media(music_path),
+        )
+        if not bool(music_vol.get("has_audio")):
+            raise RigSlateError(
+                f"Music file does not contain a readable audio stream: {music_path.name}",
+                error_code="INVALID_TIMELINE",
+                status_code=400,
+                primary_action="Check Music Audio",
+            )
+        music_audible = bool(music_vol.get("audible"))
+        music_dur = _parse_optional_positive_float(music_sync.get("audio_duration_sec"))
+        if music_dur is None:
+            raw_music_ms = music_probe.get("duration_ms")
+            if (
+                isinstance(raw_music_ms, int)
+                and not isinstance(raw_music_ms, bool)
+                and raw_music_ms > 0
+            ):
+                music_dur = raw_music_ms / 1000.0
+        music_needs_loop = music_dur is None or music_dur < (video_dur - 0.05)
+
+    any_audible = has_clip_sfx or vo_audible or music_audible
+    apply_loudnorm = bool(normalize_loudness and any_audible)
+
+    raw_codec = video_probe.get("codec_name")
+    video_codec = raw_codec.lower() if isinstance(raw_codec, str) else ""
+    use_stream_copy = video_codec in VALID_VIDEO_CODECS
+
+    await asyncio.to_thread(dest_mp4.parent.mkdir, parents=True, exist_ok=True)
+    tmp_path = dest_mp4.with_name(f"{dest_mp4.stem}.mix.tmp.mp4")
+
+    def _build_cmd(*, use_sidechain: bool) -> tuple[list[str], bool]:
+        cmd: list[str] = [
+            ffmpeg_bin,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(video_path),
+        ]
+        next_idx = 1
+        vo_idx: int | None = None
+        music_idx: int | None = None
+        if voiceover_path is not None:
+            vo_idx = next_idx
+            next_idx += 1
+            cmd.extend(["-i", str(voiceover_path)])
+        if music_path is not None:
+            music_idx = next_idx
+            next_idx += 1
+            if music_needs_loop:
+                cmd.extend(["-stream_loop", "-1"])
+            cmd.extend(["-i", str(music_path)])
+
+        filter_complex, duck_applied = _build_three_stem_filter_complex(
+            video_dur=video_dur,
+            has_clip_sfx=has_clip_sfx,
+            vo_input_idx=vo_idx,
+            music_input_idx=music_idx,
+            sfx_gain_db=clamped_sfx_gain_db,
+            music_gain_db=clamped_music_gain_db,
+            ducking_db=clamped_ducking_db,
+            target_lufs=clamped_target_lufs,
+            apply_loudnorm=apply_loudnorm,
+            use_sidechain=use_sidechain,
+        )
+        cmd.extend(["-filter_complex", filter_complex, "-map", "0:v:0", "-map", "[aout]"])
+        if use_stream_copy:
+            cmd.extend(["-c:v", "copy"])
+        else:
+            cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        cmd.extend(
+            [
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-t",
+                f"{video_dur:.6f}",
+                "-movflags",
+                "+faststart",
+                str(tmp_path),
+            ]
+        )
+        return (cmd, duck_applied)
+
+    try:
+        mix_cmd, ducking_applied = _build_cmd(use_sidechain=True)
+        try:
+            await _run_reel_ffmpeg_cmd(mix_cmd, tmp_path)
+        except RigSlateError as exc:
+            detail = (exc.diagnostic_detail or "").lower()
+            if ducking_applied and "sidechaincompress" in detail:
+                logger.warning(
+                    "FFmpeg sidechaincompress unavailable; falling back to static bed ducking",
+                    extra={"ducking_db": clamped_ducking_db},
+                )
+                await asyncio.to_thread(_unlink_quietly, tmp_path)
+                fallback_cmd, ducking_applied = _build_cmd(use_sidechain=False)
+                await _run_reel_ffmpeg_cmd(fallback_cmd, tmp_path)
+            else:
+                raise
+
+        await _align_reel_av_if_needed(
+            ffmpeg_bin=ffmpeg_bin,
+            mp4_path=tmp_path,
+            include_audio_track=True,
+        )
+        await asyncio.to_thread(os.replace, tmp_path, dest_mp4)
+    except BaseException:
+        await asyncio.to_thread(_unlink_quietly, tmp_path)
+        raise
+
+    out_sync, out_vol = await asyncio.gather(
+        probe_av_sync(dest_mp4),
+        detect_audio_volume(dest_mp4),
+    )
+    raw_mean_db = out_vol.get("mean_volume_db")
+    audio_mean_volume_db = (
+        float(raw_mean_db)
+        if isinstance(raw_mean_db, (int, float)) and not isinstance(raw_mean_db, bool)
+        else None
+    )
+
+    return {
+        "path": str(dest_mp4),
+        "has_audio": True,
+        "has_voiceover": voiceover_path is not None,
+        "has_music": music_path is not None,
+        "has_clip_sfx": has_clip_sfx,
+        "ducking_applied": ducking_applied,
+        "ducking_db": clamped_ducking_db if ducking_applied else 0.0,
+        "music_gain_db": clamped_music_gain_db,
+        "sfx_gain_db": clamped_sfx_gain_db,
+        "target_lufs": clamped_target_lufs,
+        "loudness_normalized": apply_loudnorm,
+        "audio_mean_volume_db": audio_mean_volume_db,
+        "av_sync_delta_ms": out_sync["av_sync_delta_ms"],
+        "video_duration_sec": out_sync["video_duration_sec"],
+        "audio_duration_sec": out_sync["audio_duration_sec"],
+    }
+
+
+mix_three_stem_audio = apply_three_stem_audio_mix
+
+
+def _copy_media_atomic_sync(source_path: Path, output_path: Path) -> None:
+    if source_path.resolve() == output_path.resolve():
+        return
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = output_path.with_name(f"{output_path.stem}.copy.tmp{output_path.suffix}")
+    try:
+        shutil.copyfile(source_path, tmp_path)
+        os.replace(tmp_path, output_path)
+    except BaseException:
+        _unlink_quietly(tmp_path)
+        raise
+
+
+async def burn_subtitles_onto_video(
+    video_path: Path,
+    dest_mp4: Path,
+    *,
+    subtitle_srt_text: str | None = None,
+    srt_output_path: Path | None = None,
+    burn_subtitles: bool = True,
+) -> dict[str, Any]:
+    """Write optional synced .srt sidecar and burn PIL-rendered subtitle overlays onto video."""
+    if not await asyncio.to_thread(video_path.is_file):
+        raise FileNotFoundError(f"Video file does not exist: {video_path}")
+
+    if subtitle_srt_text is None or not subtitle_srt_text.strip():
+        await asyncio.to_thread(_copy_media_atomic_sync, video_path, dest_mp4)
+        return {
+            "path": str(dest_mp4),
+            "srt_path": None,
+            "subtitles_burned": False,
+            "segment_count": 0,
+        }
+
+    parsed_segments = parse_srt(subtitle_srt_text)
+    cues: list[SubtitleSegment] = [
+        seg
+        for seg in parsed_segments
+        if seg.text.strip()
+        and math.isfinite(seg.start_sec)
+        and math.isfinite(seg.end_sec)
+        and seg.end_sec > max(0.0, seg.start_sec)
+    ]
+
+    written_srt_path: Path | None = None
+    if srt_output_path is not None and parsed_segments:
+        written_srt_path = await asyncio.to_thread(
+            write_srt_file,
+            parsed_segments,
+            srt_output_path,
+        )
+
+    if not burn_subtitles or not cues:
+        await asyncio.to_thread(_copy_media_atomic_sync, video_path, dest_mp4)
+        return {
+            "path": str(dest_mp4),
+            "srt_path": str(written_srt_path) if written_srt_path is not None else None,
+            "subtitles_burned": False,
+            "segment_count": len(cues),
+        }
+
+    ffmpeg_bin = _require_ffmpeg()
+    video_probe, has_audio = await asyncio.gather(
+        probe_media(video_path),
+        _has_audio_stream(video_path),
+    )
+    width = video_probe.get("width")
+    height = video_probe.get("height")
+    if not _is_positive_int(width) or not _is_positive_int(height):
+        raise RigSlateError(
+            f"Unable to determine video dimensions for subtitle burn ({width}x{height}).",
+            error_code="MEDIA_PIPELINE_ERROR",
+            status_code=500,
+            primary_action="Inspect Media Logs",
+        )
+    assert isinstance(width, int) and isinstance(height, int)
+
+    await asyncio.to_thread(dest_mp4.parent.mkdir, parents=True, exist_ok=True)
+    tmp_dir = Path(
+        await asyncio.to_thread(
+            tempfile.mkdtemp,
+            prefix="rigslate_subs_",
+            dir=str(dest_mp4.parent),
+        )
+    )
+    tmp_final = dest_mp4.with_name(f"{dest_mp4.stem}.sub.tmp.mp4")
+
+    try:
+        rendered_cues: list[tuple[SubtitleSegment, Path]] = []
+        for idx, seg in enumerate(cues):
+            png_path = tmp_dir / f"sub_{idx:04d}.png"
+            await asyncio.to_thread(render_subtitle_overlay_png, seg.text, width, height, png_path)
+            if not await asyncio.to_thread(_is_non_empty_file_sync, png_path):
+                raise RigSlateError(
+                    f"Subtitle overlay renderer produced no PNG for cue {idx}.",
+                    error_code="MEDIA_PIPELINE_ERROR",
+                    status_code=500,
+                    primary_action="Inspect Media Logs",
+                )
+            rendered_cues.append((seg, png_path))
+
+        chunks = [
+            rendered_cues[offset : offset + _SUBTITLE_OVERLAY_CHUNK_SIZE]
+            for offset in range(0, len(rendered_cues), _SUBTITLE_OVERLAY_CHUNK_SIZE)
+        ]
+        current_input = video_path
+        for pass_idx, chunk in enumerate(chunks):
+            is_last_pass = pass_idx == len(chunks) - 1
+            pass_output = tmp_final if is_last_pass else (tmp_dir / f"sub_pass_{pass_idx:03d}.mp4")
+
+            cmd: list[str] = [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(current_input),
+            ]
+            for _, png_path in chunk:
+                cmd.extend(["-i", str(png_path)])
+
+            filter_parts: list[str] = []
+            prev_label = "0:v"
+            for input_idx, (seg, _) in enumerate(chunk, start=1):
+                out_label = "vout_raw" if input_idx == len(chunk) else f"vsub{input_idx}"
+                start_sec = max(0.0, seg.start_sec)
+                enable_expr = f"between(t,{start_sec:.3f},{seg.end_sec:.3f})"
+                filter_parts.append(
+                    f"[{prev_label}][{input_idx}:v]"
+                    f"overlay=0:0:eof_action=repeat:enable='{enable_expr}'[{out_label}]"
+                )
+                prev_label = out_label
+            filter_parts.append("[vout_raw]format=yuv420p[vout]")
+
+            cmd.extend(["-filter_complex", ";".join(filter_parts), "-map", "[vout]"])
+            if has_audio:
+                cmd.extend(["-map", "0:a:0", "-c:a", "copy"])
+            else:
+                cmd.append("-an")
+
+            if is_last_pass:
+                cmd.extend(
+                    [
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "fast",
+                        "-crf",
+                        "18",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-movflags",
+                        "+faststart",
+                        str(pass_output),
+                    ]
+                )
+            else:
+                cmd.extend(
+                    [
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "veryfast",
+                        "-crf",
+                        "14",
+                        "-pix_fmt",
+                        "yuv420p",
+                        str(pass_output),
+                    ]
+                )
+
+            await _run_reel_ffmpeg_cmd(cmd, pass_output)
+            current_input = pass_output
+
+        await asyncio.to_thread(os.replace, tmp_final, dest_mp4)
+    except BaseException:
+        await asyncio.to_thread(_unlink_quietly, tmp_final)
+        raise
+    finally:
+        await asyncio.to_thread(_rmtree_quietly, tmp_dir)
+
+    return {
+        "path": str(dest_mp4),
+        "srt_path": str(written_srt_path) if written_srt_path is not None else None,
+        "subtitles_burned": True,
+        "segment_count": len(cues),
+    }
+
+
 async def export_rough_cut_reel(
     clips: list[TimelineClipSpec],
     dest_mp4: Path,
@@ -2290,6 +2904,15 @@ async def export_rough_cut_reel(
     preserve_clip_audio: bool = True,
     audio_crossfade_ms: int = 0,
     normalize_loudness: bool = True,
+    voiceover_path: Path | None = None,
+    music_path: Path | None = None,
+    music_gain_db: float = DEFAULT_MUSIC_GAIN_DB,
+    sfx_gain_db: float = DEFAULT_SFX_GAIN_DB,
+    ducking_db: float = DEFAULT_DUCKING_DB,
+    target_lufs: float = DEFAULT_TARGET_LUFS,
+    subtitle_srt_text: str | None = None,
+    srt_output_path: Path | None = None,
+    burn_subtitles: bool = False,
 ) -> dict[str, Any]:
     if not clips:
         raise RigSlateError(
@@ -2331,6 +2954,31 @@ async def export_rough_cut_reel(
             primary_action="Check Export Settings",
         )
 
+    clamped_music_gain_db = _clamp_finite_float(
+        music_gain_db,
+        field_name="music_gain_db",
+        min_val=MIN_STEM_GAIN_DB,
+        max_val=MAX_STEM_GAIN_DB,
+    )
+    clamped_sfx_gain_db = _clamp_finite_float(
+        sfx_gain_db,
+        field_name="sfx_gain_db",
+        min_val=MIN_STEM_GAIN_DB,
+        max_val=MAX_STEM_GAIN_DB,
+    )
+    clamped_ducking_db = _clamp_finite_float(
+        ducking_db,
+        field_name="ducking_db",
+        min_val=MIN_DUCKING_DB,
+        max_val=MAX_DUCKING_DB,
+    )
+    clamped_target_lufs = _clamp_finite_float(
+        target_lufs,
+        field_name="target_lufs",
+        min_val=MIN_TARGET_LUFS,
+        max_val=MAX_TARGET_LUFS,
+    )
+
     for idx, clip in enumerate(clips):
         if not _is_non_negative_int(clip.trim_in_ms):
             raise RigSlateError(
@@ -2362,6 +3010,21 @@ async def export_rough_cut_reel(
             primary_action="Check Timeline Clips",
         )
 
+    if voiceover_path is not None and not await asyncio.to_thread(voiceover_path.is_file):
+        raise RigSlateError(
+            f"Voiceover audio file does not exist: {voiceover_path}",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Voiceover Audio",
+        )
+    if music_path is not None and not await asyncio.to_thread(music_path.is_file):
+        raise RigSlateError(
+            f"Music audio file does not exist: {music_path}",
+            error_code="INVALID_TIMELINE",
+            status_code=400,
+            primary_action="Check Music Audio",
+        )
+
     ffmpeg_bin = _require_ffmpeg()
     aligned_width = snap_to_stride(target_width, 2)
     aligned_height = snap_to_stride(target_height, 2)
@@ -2386,6 +3049,13 @@ async def export_rough_cut_reel(
             for plan in audio_plans
             if plan.has_audio and normalize_loudness and plan.can_normalize
         )
+
+    has_external_stems = voiceover_path is not None or music_path is not None
+    effective_has_audio = bool(include_audio_track or has_external_stems)
+    ducking_applied = False
+    mix_loudness_normalized = False
+    written_srt_path: str | None = None
+    subtitles_burned = False
 
     tmp_chunk_dir: Path | None = None
     try:
@@ -2618,11 +3288,40 @@ async def export_rough_cut_reel(
             )
             await _run_reel_ffmpeg_cmd(stitch_cmd, tmp_path)
 
-        await _align_reel_av_if_needed(
-            ffmpeg_bin=ffmpeg_bin,
-            mp4_path=tmp_path,
-            include_audio_track=include_audio_track,
-        )
+        if has_external_stems:
+            mix_result = await apply_three_stem_audio_mix(
+                tmp_path,
+                tmp_path,
+                voiceover_path=voiceover_path,
+                music_path=music_path,
+                include_clip_sfx=use_preserved_audio,
+                music_gain_db=clamped_music_gain_db,
+                sfx_gain_db=clamped_sfx_gain_db,
+                ducking_db=clamped_ducking_db,
+                target_lufs=clamped_target_lufs,
+                normalize_loudness=normalize_loudness,
+            )
+            ducking_applied = bool(mix_result["ducking_applied"])
+            mix_loudness_normalized = bool(mix_result["loudness_normalized"])
+        else:
+            await _align_reel_av_if_needed(
+                ffmpeg_bin=ffmpeg_bin,
+                mp4_path=tmp_path,
+                include_audio_track=include_audio_track,
+            )
+
+        if subtitle_srt_text is not None and subtitle_srt_text.strip():
+            sub_result = await burn_subtitles_onto_video(
+                tmp_path,
+                tmp_path,
+                subtitle_srt_text=subtitle_srt_text,
+                srt_output_path=srt_output_path,
+                burn_subtitles=burn_subtitles,
+            )
+            raw_srt = sub_result.get("srt_path")
+            written_srt_path = str(raw_srt) if isinstance(raw_srt, str) and raw_srt else None
+            subtitles_burned = bool(sub_result.get("subtitles_burned", False))
+
         await asyncio.to_thread(os.replace, tmp_path, dest_mp4)
     except BaseException:
         await asyncio.to_thread(_unlink_quietly, tmp_path)
@@ -2637,7 +3336,7 @@ async def export_rough_cut_reel(
         probe_av_sync(dest_mp4),
     )
     audio_mean_volume_db: float | None = None
-    if include_audio_track:
+    if effective_has_audio:
         audio_vol = await detect_audio_volume(dest_mp4)
         raw_mean_db = audio_vol.get("mean_volume_db")
         if isinstance(raw_mean_db, (int, float)) and not isinstance(raw_mean_db, bool):
@@ -2659,13 +3358,19 @@ async def export_rough_cut_reel(
         ),
         "fps": probe.get("fps") if probe.get("fps") is not None else codec_info["fps"],
         "codec_name": codec_info["codec_name"],
-        "has_audio": include_audio_track,
+        "has_audio": effective_has_audio,
         "clip_count": len(clips),
         "audio_crossfade_ms": effective_crossfade_ms,
         "audio_mean_volume_db": audio_mean_volume_db,
         "audible_clip_count": audible_clip_count,
         "av_sync_delta_ms": av_sync["av_sync_delta_ms"],
         "loudness_normalized": bool(
-            use_preserved_audio and normalize_loudness and normalized_clip_count > 0
+            mix_loudness_normalized
+            or (use_preserved_audio and normalize_loudness and normalized_clip_count > 0)
         ),
+        "has_voiceover": voiceover_path is not None,
+        "has_music": music_path is not None,
+        "ducking_applied": ducking_applied,
+        "srt_path": written_srt_path,
+        "subtitles_burned": subtitles_burned,
     }

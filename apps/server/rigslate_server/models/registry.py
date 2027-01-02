@@ -80,6 +80,9 @@ MODEL_TARGET_SUBDIRS: tuple[str, ...] = (
     "upscale_models",
     "latent_upscale_models",
     "mmaudio",
+    "frame_interpolation",
+    "audio_encoders",
+    "tts",
 )
 
 

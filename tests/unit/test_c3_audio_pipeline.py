@@ -1253,7 +1253,7 @@ async def test_alembic_0002_upgrade_populate_downgrade_and_reupgrade(
         _query_table_columns(db_path, "takes")
     )
     await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
-    assert _query_alembic_revision(db_path) == "0003_cycle5_film_jobs_and_long_video"
+    assert _query_alembic_revision(db_path) == "0004_cycle6_audio_assets_and_finishing"
     assert {"parent_shot_id", "parent_take_id", "anchor_frame_asset_id"}.issubset(
         _query_table_columns(db_path, "shots")
     )

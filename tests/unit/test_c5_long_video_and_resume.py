@@ -459,9 +459,9 @@ async def test_alembic_0003_roundtrip_schema_indexes_and_constraints(
         assert preserved_shot is not None
         assert preserved_shot[0] == "Opening Shot"
 
-    # 5. Re-upgrade cleanly to head (0003) and verify all Cycle 5 objects work again.
+    # 5. Re-upgrade cleanly to head (0004) and verify all Cycle 5 objects work again.
     await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
-    assert _query_alembic_revision(db_path) == "0003_cycle5_film_jobs_and_long_video"
+    assert _query_alembic_revision(db_path) == "0004_cycle6_audio_assets_and_finishing"
     assert "film_jobs" in _query_table_names(db_path)
     assert "idx_film_jobs_project_status" in _query_table_indexes(db_path, "film_jobs")
     assert "anchor_frame_asset_id" in _query_table_columns(db_path, "shots")

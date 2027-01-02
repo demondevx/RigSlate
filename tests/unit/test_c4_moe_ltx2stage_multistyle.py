@@ -1283,7 +1283,7 @@ def test_models_catalog_integrity_and_starter_pack_totals(repo_root: Path) -> No
     starter_packs = catalog["starter_packs"]
 
     assert isinstance(models, list)
-    assert len(models) == 61
+    assert len(models) == 73
 
     models_by_id: dict[str, dict[str, Any]] = {}
     for entry in models:

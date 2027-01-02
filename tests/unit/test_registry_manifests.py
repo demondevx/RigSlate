@@ -132,7 +132,7 @@ def test_models_manifest_integrity_and_preset_lora_cross_references(repo_root: P
 
     models = models_manifest.get("models")
     assert isinstance(models, list)
-    assert len(models) == 61
+    assert len(models) == 73
     assert "ltx25" not in json.dumps(models_manifest).lower()
 
     models_by_id: dict[str, dict[str, Any]] = {}
@@ -144,7 +144,7 @@ def test_models_manifest_integrity_and_preset_lora_cross_references(repo_root: P
         assert entry["requires_auth"] is False, f"Model {model_id} must not require auth"
 
         filename = entry["filename"]
-        assert Path(filename).suffix.lower() in {".safetensors", ".gguf"}
+        assert Path(filename).suffix.lower() in {".safetensors", ".gguf", ".onnx"}
         assert validate_weight_filename(filename) == filename
 
         download_url = entry["download_url"]
@@ -170,6 +170,9 @@ def test_models_manifest_integrity_and_preset_lora_cross_references(repo_root: P
     assert models_by_id["ltx23_spatial_upscaler_x2"]["target_subdir"] == "latent_upscale_models"
     assert models_by_id["realvisxl_v5_fp16"]["kind"] == "image_gen"
     assert models_by_id["realvisxl_v5_fp16"]["target_subdir"] == "checkpoints"
+    assert models_by_id["rife_v4"]["kind"] == "interpolator"
+    assert models_by_id["rife_v4"]["filename"] == "rife_v4.26.safetensors"
+    assert models_by_id["rife_v4"]["target_subdir"] == "frame_interpolation"
     for c5_id, (c5_kind, c5_subdir, c5_size) in EXPECTED_C5_NEW_MODEL_SPECS.items():
         assert c5_id in models_by_id
         c5_entry = models_by_id[c5_id]
@@ -249,11 +252,12 @@ def test_nodes_manifest_pins_comfyui_and_five_custom_nodes(repo_root: Path) -> N
         declared_nodes.update(node["provides_nodes"])
 
     workflows = manifest["workflows"]
-    assert isinstance(workflows, dict) and len(workflows) == 11
+    assert isinstance(workflows, dict) and len(workflows) == 12
     assert "mmaudio_v2a.json" in workflows
     assert "ltx_i2v_fast.json" in workflows
     assert "startframe_realvisxl.json" in workflows
     assert "upscale_seedvr2.json" in workflows
+    assert "music_acestep15.json" in workflows
     assert EXPECTED_SEEDVR2_CORE_NODES.issubset(set(comfyui["core_nodes"]))
 
     gguf_required = set(workflows["wan22_i2v_gguf.json"]["required_nodes"])

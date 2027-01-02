@@ -59,6 +59,8 @@ def write_extra_model_paths_yaml(models_dir: Path, dest_path: Path) -> Path:
             "upscale_models": "upscale_models",
             "latent_upscale_models": "latent_upscale_models",
             "mmaudio": "mmaudio",
+            "frame_interpolation": "frame_interpolation",
+            "audio_encoders": "audio_encoders",
         }
     }
 

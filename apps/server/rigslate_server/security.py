@@ -14,7 +14,7 @@ from starlette.responses import JSONResponse, Response
 
 from rigslate_server.errors import ModelIntegrityError, PathSecurityError
 
-ALLOWED_WEIGHT_EXTENSIONS: frozenset[str] = frozenset({".safetensors", ".gguf"})
+ALLOWED_WEIGHT_EXTENSIONS: frozenset[str] = frozenset({".safetensors", ".gguf", ".onnx"})
 FORBIDDEN_WEIGHT_EXTENSIONS: frozenset[str] = frozenset(
     {".ckpt", ".pt", ".pth", ".bin", ".pkl", ".pickle"}
 )
@@ -153,7 +153,7 @@ def slugify_project_name(name: str) -> str:
 
 
 def validate_weight_filename(filename: str) -> str:
-    """Reject traversal and pickle-based weights; require .safetensors or .gguf."""
+    """Reject traversal and pickle-based weights; require .safetensors, .gguf, or .onnx."""
     if not filename or not filename.strip():
         raise PathSecurityError(
             "Weight filename cannot be empty.",
@@ -182,18 +182,18 @@ def validate_weight_filename(filename: str) -> str:
     if suffix in FORBIDDEN_WEIGHT_EXTENSIONS:
         raise ModelIntegrityError(
             f"Pickle-based weight format '{suffix}' is rejected for local safety. "
-            "Use .safetensors or .gguf weights only.",
+            "Use .safetensors, .gguf, or .onnx weights only.",
             error_code="UNSAFE_WEIGHT_FORMAT",
-            primary_action="Choose SafeTensors or GGUF Weights",
+            primary_action="Choose SafeTensors, GGUF, or ONNX Weights",
             diagnostic_detail=f"Blocked forbidden weight extension {suffix!r} on {cleaned!r}",
         )
 
     if suffix not in ALLOWED_WEIGHT_EXTENSIONS:
         raise ModelIntegrityError(
             f"Unsupported weight extension '{suffix or 'none'}'. "
-            "Only .safetensors and .gguf weights are permitted.",
+            "Only .safetensors, .gguf, and .onnx weights are permitted.",
             error_code="UNSAFE_WEIGHT_FORMAT",
-            primary_action="Choose SafeTensors or GGUF Weights",
+            primary_action="Choose SafeTensors, GGUF, or ONNX Weights",
             diagnostic_detail=f"Rejected non-allowlisted extension {suffix!r} on {cleaned!r}",
         )
 

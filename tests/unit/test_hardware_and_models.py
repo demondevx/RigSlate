@@ -368,19 +368,19 @@ async def test_probe_hardware_no_gpu_fallback_and_tier_override(
     assert overridden_real.tier_overridden is True
 
 
-def test_model_registry_loads_real_manifest_61_ungated_entries_and_4_starter_packs(
+def test_model_registry_loads_real_manifest_73_ungated_entries_and_4_starter_packs(
     repo_root: Path,
 ) -> None:
     registry = ModelRegistry(repo_root / "registry" / "models.json")
     entries = registry.list_entries()
-    assert len(entries) == 61
+    assert len(entries) == 73
 
     entries_by_id = {entry.model_id: entry for entry in entries}
     for entry in entries:
         assert entry.requires_auth is False
         assert _SHA256_HEX_RE.fullmatch(entry.sha256) is not None
         assert entry.size_bytes > 0
-        assert Path(entry.filename).suffix.lower() in {".safetensors", ".gguf"}
+        assert Path(entry.filename).suffix.lower() in {".safetensors", ".gguf", ".onnx"}
         assert entry.download_url.startswith("https://")
         assert "ltx25" not in entry.model_id.lower()
         assert "ltx25" not in entry.filename.lower()
@@ -459,7 +459,7 @@ def test_model_registry_loads_real_manifest_61_ungated_entries_and_4_starter_pac
         }.issubset(fp8_pack.model_ids)
 
     dir_loaded = ModelRegistry(repo_root / "registry")
-    assert len(dir_loaded.list_entries()) == 61
+    assert len(dir_loaded.list_entries()) == 73
 
     with pytest.raises(ResourceNotFoundError):
         registry.get_entry("nonexistent_model_id")
