@@ -1,5 +1,17 @@
 import { RigSlateApiError } from "./client";
-import type { ApiErrorPayload, HardwareTierId } from "../types/api";
+import type {
+  ApiErrorPayload,
+  DiskUsageBreakdown,
+  HardwareTierId,
+  ModelCleanupUnusedRequest,
+  ModelCleanupUnusedResponse,
+} from "../types/api";
+
+export type {
+  DiskUsageBreakdown,
+  ModelCleanupUnusedRequest,
+  ModelCleanupUnusedResponse,
+};
 
 const API_V1_PREFIX = "/api/v1";
 
@@ -56,16 +68,6 @@ export interface ModelStatus {
   speed_bps: number;
   error_code: string | null;
   error_message: string | null;
-}
-
-export interface DiskUsageBreakdown {
-  models_dir: string;
-  by_kind: Record<string, number>;
-  total_installed_bytes: number;
-  partial_downloads_bytes: number;
-  disk_free_bytes: number;
-  disk_total_bytes: number;
-  installed_model_count: number;
 }
 
 export interface StarterPackSummary {
@@ -554,6 +556,21 @@ function postRequestInit(signal?: AbortSignal): RequestInit {
   return init;
 }
 
+function postJsonRequestInit(body?: unknown, signal?: AbortSignal): RequestInit {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  const init: RequestInit = { method: "POST", headers };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  if (signal !== undefined) {
+    init.signal = signal;
+  }
+  return init;
+}
+
 function deleteRequestInit(signal?: AbortSignal): RequestInit {
   const init: RequestInit = {
     method: "DELETE",
@@ -711,6 +728,29 @@ function decodeModelVerifyResult(raw: unknown): ModelVerifyResult {
   };
 }
 
+function decodeModelCleanupUnusedResponse(
+  raw: unknown,
+): ModelCleanupUnusedResponse {
+  const obj = requireRecord(raw, "ModelCleanupUnusedResponse");
+  return {
+    deleted_model_ids: readStringArray(
+      obj,
+      "deleted_model_ids",
+      "ModelCleanupUnusedResponse",
+      true,
+    ),
+    freed_bytes: readNumber(obj, "freed_bytes", "ModelCleanupUnusedResponse"),
+    protected_model_ids: readStringArray(
+      obj,
+      "protected_model_ids",
+      "ModelCleanupUnusedResponse",
+      true,
+    ),
+    dry_run: readBoolean(obj, "dry_run", "ModelCleanupUnusedResponse"),
+    disk_usage: decodeDiskUsageBreakdown(obj["disk_usage"]),
+  };
+}
+
 function decodeArray<T>(
   raw: unknown,
   itemDecoder: (entry: unknown) => T,
@@ -790,6 +830,17 @@ export async function deleteModel(
   );
 }
 
+export async function cleanupUnusedModels(
+  payload?: ModelCleanupUnusedRequest,
+  signal?: AbortSignal,
+): Promise<ModelCleanupUnusedResponse> {
+  return requestJson(
+    "/models/cleanup-unused",
+    postJsonRequestInit(payload ?? {}, signal),
+    decodeModelCleanupUnusedResponse,
+  );
+}
+
 export const modelsClient = {
   listModels,
   getModelDiskUsage,
@@ -797,4 +848,5 @@ export const modelsClient = {
   downloadModel,
   verifyModel,
   deleteModel,
+  cleanupUnusedModels,
 } as const;

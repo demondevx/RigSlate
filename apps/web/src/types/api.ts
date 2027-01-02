@@ -165,6 +165,36 @@ export interface FilmJobOut {
   completed_at: string | null;
 }
 
+export interface PromptPolishRequest {
+  prompt: string;
+  visual_style?: VisualStyle;
+  camera_preset_id?: string | null;
+}
+
+export interface PromptPolishResponse {
+  original_prompt: string;
+  polished_prompt: string;
+  suggested_negative_prompt: string;
+  visual_style: VisualStyle;
+  added_cues: string[];
+}
+
+export interface StarterTemplateItem {
+  template_id: string;
+  title: string;
+  subtitle: string;
+  prompt: string;
+  visual_style: VisualStyle;
+  target_duration_sec: number;
+  aspect_ratio: AspectRatio;
+  audio_mode: AudioMode;
+  preset_id: string;
+}
+
+export interface StarterTemplatesResponse {
+  templates: StarterTemplateItem[];
+}
+
 export interface ShotParams {
   motion_intensity: number;
   speed_curve: SpeedCurve;
@@ -409,6 +439,29 @@ export interface RemoteEngineTestResult {
   vram_free_mb: number | null;
   node_count: number | null;
   error: string | null;
+}
+
+export interface DiskUsageBreakdown {
+  models_dir: string;
+  by_kind: Record<string, number>;
+  total_installed_bytes: number;
+  partial_downloads_bytes: number;
+  disk_free_bytes: number;
+  disk_total_bytes: number;
+  installed_model_count: number;
+}
+
+export interface ModelCleanupUnusedRequest {
+  tier_id?: HardwareTierId | null;
+  dry_run?: boolean;
+}
+
+export interface ModelCleanupUnusedResponse {
+  deleted_model_ids: string[];
+  freed_bytes: number;
+  protected_model_ids: string[];
+  dry_run: boolean;
+  disk_usage: DiskUsageBreakdown;
 }
 
 export interface PresetLoraSpec {

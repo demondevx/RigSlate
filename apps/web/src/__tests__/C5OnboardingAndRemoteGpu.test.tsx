@@ -542,20 +542,18 @@ describe("Cycle 5 Onboarding, Remote GPU Connect, and Recommended Starter Packs"
       expect(belowMinAlert).toHaveTextContent("below the 8 GB minimum");
 
       const connectRemoteBtn = within(belowMinAlert).getByRole("button", {
-        name: "Connect Remote / Colab GPU",
+        name: "Configure Remote ComfyUI",
       });
       const mockPreviewBtn = within(belowMinAlert).getByRole("button", {
-        name: "Switch to Mock Preview Mode",
+        name: "Explore in Preview Mode",
       });
       expect(connectRemoteBtn).toBeInTheDocument();
       expect(mockPreviewBtn).toBeInTheDocument();
 
-      // Collapse the Remote / Colab section first to verify the alert CTA expands and focuses it.
+      // Remote ComfyUI accordion starts collapsed by default; the alert CTA expands and focuses it.
       const remoteSectionToggle = within(dialog).getByRole("button", {
-        name: /Remote \/ Colab GPU Connect/i,
+        name: /Advanced: Remote ComfyUI Endpoint/i,
       });
-      expect(remoteSectionToggle).toHaveAttribute("aria-expanded", "true");
-      await user.click(remoteSectionToggle);
       expect(remoteSectionToggle).toHaveAttribute("aria-expanded", "false");
 
       await user.click(connectRemoteBtn);
@@ -639,7 +637,7 @@ describe("Cycle 5 Onboarding, Remote GPU Connect, and Recommended Starter Packs"
 
       const alert = screen.getByRole("alert");
       await user.click(
-        within(alert).getByRole("button", { name: "Switch to Mock Preview Mode" }),
+        within(alert).getByRole("button", { name: "Explore in Preview Mode" }),
       );
 
       await waitFor(() => {
@@ -690,7 +688,7 @@ describe("Cycle 5 Onboarding, Remote GPU Connect, and Recommended Starter Packs"
       ).toBeInTheDocument();
 
       const downloadPackBtn = within(dialog).getByRole("button", {
-        name: "Download Recommended Pack for My GPU",
+        name: /Download Starter Pack for My GPU/i,
       });
       await user.click(downloadPackBtn);
 

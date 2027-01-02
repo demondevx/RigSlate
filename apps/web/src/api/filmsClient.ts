@@ -14,9 +14,20 @@ import type {
   HardwareTierId,
   OutputResolution,
   PlannedShotBeat,
+  PromptPolishRequest,
+  PromptPolishResponse,
+  StarterTemplateItem,
+  StarterTemplatesResponse,
   UpscaleEngine,
   VisualStyle,
 } from "../types/api";
+
+export type {
+  PromptPolishRequest,
+  PromptPolishResponse,
+  StarterTemplateItem,
+  StarterTemplatesResponse,
+};
 
 const API_V1_PREFIX = "/api/v1";
 
@@ -479,6 +490,78 @@ function decodeFilmJobOut(raw: unknown): FilmJobOut {
   };
 }
 
+function decodePromptPolishResponse(raw: unknown): PromptPolishResponse {
+  const obj = requireRecord(raw, "PromptPolishResponse");
+  return {
+    original_prompt: readString(obj, "original_prompt", "PromptPolishResponse"),
+    polished_prompt: readString(obj, "polished_prompt", "PromptPolishResponse"),
+    suggested_negative_prompt: readStringWithDefault(
+      obj,
+      "suggested_negative_prompt",
+      "",
+      "PromptPolishResponse",
+    ),
+    visual_style: readEnum(
+      obj,
+      "visual_style",
+      VISUAL_STYLES,
+      "PromptPolishResponse",
+    ),
+    added_cues: readStringArray(
+      obj,
+      "added_cues",
+      "PromptPolishResponse",
+      true,
+    ),
+  };
+}
+
+function decodeStarterTemplateItem(raw: unknown): StarterTemplateItem {
+  const obj = requireRecord(raw, "StarterTemplateItem");
+  return {
+    template_id: readString(obj, "template_id", "StarterTemplateItem"),
+    title: readString(obj, "title", "StarterTemplateItem"),
+    subtitle: readStringWithDefault(obj, "subtitle", "", "StarterTemplateItem"),
+    prompt: readString(obj, "prompt", "StarterTemplateItem"),
+    visual_style: readEnum(
+      obj,
+      "visual_style",
+      VISUAL_STYLES,
+      "StarterTemplateItem",
+    ),
+    target_duration_sec: readNumber(
+      obj,
+      "target_duration_sec",
+      "StarterTemplateItem",
+    ),
+    aspect_ratio: readEnum(
+      obj,
+      "aspect_ratio",
+      ASPECT_RATIOS,
+      "StarterTemplateItem",
+    ),
+    audio_mode: readEnumWithDefault(
+      obj,
+      "audio_mode",
+      AUDIO_MODES,
+      "mmaudio",
+      "StarterTemplateItem",
+    ),
+    preset_id: readString(obj, "preset_id", "StarterTemplateItem"),
+  };
+}
+
+function decodeStarterTemplatesResponse(raw: unknown): StarterTemplatesResponse {
+  const obj = requireRecord(raw, "StarterTemplatesResponse");
+  return {
+    templates: decodeArray(
+      obj["templates"],
+      decodeStarterTemplateItem,
+      "StarterTemplatesResponse.templates",
+    ),
+  };
+}
+
 function defaultActionForStatus(status: number): string {
   if (status === 404) {
     return "Reload Project";
@@ -720,5 +803,26 @@ export async function cancelFilmJob(
     `/films/${encodeURIComponent(filmId)}/cancel`,
     postJsonRequestInit(undefined, signal),
     decodeFilmJobOut,
+  );
+}
+
+export async function polishPrompt(
+  payload: PromptPolishRequest,
+  signal?: AbortSignal,
+): Promise<PromptPolishResponse> {
+  return requestJson(
+    "/director/polish-prompt",
+    postJsonRequestInit(payload, signal),
+    decodePromptPolishResponse,
+  );
+}
+
+export async function listStarterTemplates(
+  signal?: AbortSignal,
+): Promise<StarterTemplatesResponse> {
+  return requestJson(
+    "/director/templates",
+    getRequestInit(signal),
+    decodeStarterTemplatesResponse,
   );
 }

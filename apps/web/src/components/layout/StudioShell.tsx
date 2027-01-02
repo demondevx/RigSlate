@@ -45,7 +45,11 @@ import {
   updateSystemSettings,
   uploadAsset,
 } from "../../api/client";
-import { downloadModel, listModels } from "../../api/modelsClient";
+import {
+  downloadModel,
+  listModels,
+  listStarterPacks,
+} from "../../api/modelsClient";
 import { deleteProjectAsset, extendTake } from "../../api/studioFeaturesClient";
 import { useStudioShortcuts } from "../../hooks/useStudioShortcuts";
 import { type CompareMode, useStudioStore } from "../../stores/studioStore";
@@ -55,8 +59,10 @@ import type {
   CameraExtrinsicFrame,
   CameraPreset,
   FilmJobOut,
+  FilmLengthPreset,
   HardwareTierId,
   PresetCategory,
+  Project,
   RemoteEngineTestRequest,
   SettingsUpdate,
   Shot,
@@ -84,6 +90,10 @@ import {
 import type { NormalizedCropBox } from "../stage/StartFrameCropper";
 import { StartFrameStudioModal } from "../stage/StartFrameStudioModal";
 import { type RestoredTakeSettings, TakeBin } from "../stage/TakeBin";
+import {
+  WelcomeHero,
+  type WelcomeHeroLaunchPayload,
+} from "../stage/WelcomeHero";
 import { RoughCutTimeline } from "../timeline/RoughCutTimeline";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
@@ -118,6 +128,14 @@ interface PendingLoraRender {
   shotId: string | null;
 }
 
+interface PromptToFilmPrefill {
+  prompt: string;
+  visualStyle: VisualStyle;
+  title: string;
+  targetDurationSec?: FilmLengthPreset;
+}
+
+const ONBOARDING_DISMISSED_STORAGE_KEY = "rigslate.onboarding.dismissed.v03";
 const MAX_SEED_VALUE = 2_147_483_647;
 
 const VALID_VISUAL_STYLES: readonly VisualStyle[] = [
@@ -285,6 +303,35 @@ function buildDuplicateShotTitle(
   return candidate;
 }
 
+function readOnboardingDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(ONBOARDING_DISMISSED_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function persistOnboardingDismissed(): void {
+  try {
+    window.localStorage.setItem(ONBOARDING_DISMISSED_STORAGE_KEY, "1");
+  } catch {
+    // Ignore storage quota or private-mode access errors.
+  }
+}
+
+function deriveProjectNameFromPrompt(rawPrompt: string): string {
+  const normalized = rawPrompt.trim().replace(/\s+/g, " ");
+  if (normalized.length === 0) {
+    return "First Local Film";
+  }
+  const words = normalized.split(" ").slice(0, 5).join(" ");
+  const cleaned = words.replace(/[^a-zA-Z0-9\s-]/g, "").trim();
+  if (cleaned.length < 2) {
+    return "First Local Film";
+  }
+  return cleaned.slice(0, 48);
+}
+
 function triggerBrowserDownload(downloadUrl: string, suggestedFilename: string): void {
   const anchor = document.createElement("a");
   anchor.href = downloadUrl;
@@ -344,12 +391,17 @@ export function StudioShell() {
   const [stageMode, setStageMode] = useState<StageViewMode>("take");
   const [startFrameModalOpen, setStartFrameModalOpen] = useState(false);
   const [promptToFilmModalOpen, setPromptToFilmModalOpen] = useState(false);
+  const [promptToFilmPrefill, setPromptToFilmPrefill] =
+    useState<PromptToFilmPrefill | null>(null);
+  const [launchingHeroFilm, setLaunchingHeroFilm] = useState(false);
   const [importPresetModalOpen, setImportPresetModalOpen] = useState(false);
   const [cameraEditorTarget, setCameraEditorTarget] = useState<
     "uni3c_3dcam" | "recammaster_v2v" | null
   >(null);
   const [seedLocked, setSeedLocked] = useState(false);
-  const [wizardDismissed, setWizardDismissed] = useState(false);
+  const [wizardDismissed, setWizardDismissed] = useState<boolean>(() =>
+    readOnboardingDismissed(),
+  );
   const [apiError, setApiError] = useState<UiErrorState | null>(null);
   const [dismissedFailedTakeId, setDismissedFailedTakeId] = useState<string | null>(null);
   const [pendingLoraRender, setPendingLoraRender] = useState<PendingLoraRender | null>(null);
@@ -386,6 +438,14 @@ export function StudioShell() {
   });
 
   const systemStatus = systemStatusQuery.data ?? null;
+
+  const starterPacksQuery = useQuery({
+    queryKey: ["models", "starter-packs"],
+    queryFn: ({ signal }) => listStarterPacks(signal),
+    enabled: Boolean(systemStatus),
+    retry: false,
+  });
+
   const projects = useMemo(() => projectsQuery.data ?? [], [projectsQuery.data]);
   const presets = useMemo(() => presetsQuery.data ?? [], [presetsQuery.data]);
 
@@ -552,6 +612,15 @@ export function StudioShell() {
     onSuccess: (created) => {
       setApiError(null);
       setShowNewProjectForm(false);
+      queryClient.setQueryData<Project[]>(["projects"], (previous) => {
+        if (!previous) {
+          return [created];
+        }
+        if (previous.some((item) => item.id === created.id)) {
+          return previous;
+        }
+        return [created, ...previous];
+      });
       setSelectedProjectId(created.id);
       void queryClient.invalidateQueries({ queryKey: ["projects"] });
     },
@@ -644,6 +713,15 @@ export function StudioShell() {
           default_fps: 16,
         });
         targetProjectId = createdProject.id;
+        queryClient.setQueryData<Project[]>(["projects"], (previous) => {
+          if (!previous) {
+            return [createdProject];
+          }
+          if (previous.some((item) => item.id === createdProject.id)) {
+            return previous;
+          }
+          return [createdProject, ...previous];
+        });
         setSelectedProjectId(createdProject.id);
         void queryClient.invalidateQueries({ queryKey: ["projects"] });
       }
@@ -1275,15 +1353,95 @@ export function StudioShell() {
   const activeTierId: HardwareTierId =
     systemStatus?.hardware.active_tier ?? "tier_mid_12g";
 
+  const activeTierStarterPack = useMemo(() => {
+    const packs = starterPacksQuery.data;
+    if (!packs || packs.length === 0 || !systemStatus) {
+      return null;
+    }
+    return (
+      packs.find((pack) => pack.tier_id === systemStatus.hardware.active_tier) ??
+      null
+    );
+  }, [starterPacksQuery.data, systemStatus]);
+
+  const needsStarterPackOnboarding = Boolean(
+    activeTierStarterPack &&
+      activeTierStarterPack.installed_count === 0 &&
+      !activeTierStarterPack.ready,
+  );
+
   const autoOpenSetupWizard = Boolean(
-    systemStatus && !systemStatus.setup_completed && !wizardDismissed,
+    systemStatus &&
+      !wizardDismissed &&
+      (!systemStatus.setup_completed || needsStarterPackOnboarding),
   );
   const isSetupWizardVisible = setupWizardOpen || autoOpenSetupWizard;
+  const isFirstRunAutoPopup = autoOpenSetupWizard && !setupWizardOpen;
 
   const handleCloseSetupWizard = useCallback(() => {
+    persistOnboardingDismissed();
     setWizardDismissed(true);
     setSetupWizardOpen(false);
   }, [setSetupWizardOpen]);
+
+  const handleExplorePreview = useCallback(() => {
+    persistOnboardingDismissed();
+    setWizardDismissed(true);
+    setSetupWizardOpen(false);
+    setStageNotice(
+      "Exploring in Preview Mode. Open Setup anytime to download local GPU weights.",
+    );
+  }, [setSetupWizardOpen]);
+
+  const handlePlanAndDirectFromHero = useCallback(
+    async (launchPayload: WelcomeHeroLaunchPayload) => {
+      if (launchingHeroFilm) {
+        return;
+      }
+      setApiError(null);
+      setLaunchingHeroFilm(true);
+      try {
+        if (!effectiveProjectId) {
+          const projectName =
+            launchPayload.title.trim() ||
+            deriveProjectNameFromPrompt(launchPayload.prompt);
+          await createProjectMutation.mutateAsync(projectName);
+        }
+
+        setPromptToFilmPrefill({
+          prompt: launchPayload.prompt,
+          visualStyle: launchPayload.visualStyle,
+          title: launchPayload.title,
+          targetDurationSec: launchPayload.targetDurationSec,
+        });
+        setPromptToFilmModalOpen(true);
+      } catch (error: unknown) {
+        setApiError(normalizeError(error));
+      } finally {
+        setLaunchingHeroFilm(false);
+      }
+    },
+    [createProjectMutation, effectiveProjectId, launchingHeroFilm],
+  );
+
+  const handleGenerateStartFrameFromHero = useCallback(async () => {
+    if (launchingHeroFilm) {
+      return;
+    }
+    setApiError(null);
+    if (!effectiveProjectId) {
+      setLaunchingHeroFilm(true);
+      try {
+        await createProjectMutation.mutateAsync("First Local Film");
+      } catch (error: unknown) {
+        setApiError(normalizeError(error));
+        return;
+      } finally {
+        setLaunchingHeroFilm(false);
+      }
+    }
+    setStartFrameModalOpen(true);
+  }, [createProjectMutation, effectiveProjectId, launchingHeroFilm]);
 
   const handleSelectPreset = useCallback(
     (preset: CameraPreset) => {
@@ -2022,6 +2180,42 @@ export function StudioShell() {
     [presets],
   );
 
+  const isInitialStageLoading =
+    projectsQuery.isLoading ||
+    (Boolean(effectiveProjectId) &&
+      (shotsQuery.isLoading || assetsQuery.isLoading));
+
+  const hasAnyPopulatedShot = useMemo(
+    () =>
+      shots.some(
+        (shot) => Boolean(shot.start_frame_asset_id) || Boolean(shot.hero_take_id),
+      ),
+    [shots],
+  );
+
+  const hasActiveShotContent = Boolean(
+    activeShot &&
+      (activeShot.start_frame_asset_id ||
+        startFrameAsset ||
+        takes.length > 0 ||
+        activeShotRunningTake ||
+        draft.params.source_video_asset_id),
+  );
+
+  const showWelcomeHero =
+    !isInitialStageLoading &&
+    (!effectiveProjectId ||
+      shots.length === 0 ||
+      (!hasAnyPopulatedShot && !hasActiveShotContent && !takesQuery.isLoading));
+
+  const engineModeLabel = systemStatus
+    ? systemStatus.engine.allow_lan_engine
+      ? "Remote GPU"
+      : systemStatus.engine.engine_id === "mock"
+        ? "Preview Mode"
+        : "Local ComfyUI"
+    : null;
+
   return (
     <div className="flex min-h-dvh w-full max-w-full flex-col overflow-x-hidden bg-[#08090C] text-[#F2F4F8] lg:h-dvh lg:overflow-hidden">
       <StudioTopBar
@@ -2060,7 +2254,10 @@ export function StudioShell() {
         onRestartEngine={() => restartEngineMutation.mutate()}
         isRestartingEngine={restartEngineMutation.isPending}
         onOpenSetupWizard={() => setSetupWizardOpen(true)}
-        onOpenPromptToFilm={() => setPromptToFilmModalOpen(true)}
+        onOpenPromptToFilm={() => {
+          setPromptToFilmPrefill(null);
+          setPromptToFilmModalOpen(true);
+        }}
         onTestEngineConnection={(payload) =>
           testEngineConnectionMutation.mutateAsync(payload)
         }
@@ -2449,78 +2646,101 @@ export function StudioShell() {
                 </div>
               )}
 
-              <StageViewport
-                ref={stageRef}
-                shot={activeShot}
-                presetName={activePreset?.name ?? activeShot?.preset_id ?? null}
-                aspectRatio={draft.params.aspect_ratio}
-                startFrameAsset={startFrameAsset}
-                takes={takes}
-                selectedTake={selectedTake}
-                compareMode={compareMode}
-                compareTakeB={effectiveCompareTakeB}
-                compareSplitPosition={compareSplitPercent}
-                onCompareSplitPositionChange={setCompareSplitPercent}
-                onCompareModeChange={handleCompareModeChange}
-                onSelectCompareTakeB={(takeId) => setCompareTakeBId(takeId)}
-                viewMode={stageMode}
-                onViewModeChange={setStageMode}
-                cropperOpen={cropperOpen}
-                onCropperOpenChange={setCropperOpen}
-                onAspectRatioChange={(nextRatio) => {
-                  setDraft((prev) => ({
-                    ...prev,
-                    params: { ...prev.params, aspect_ratio: nextRatio },
-                  }));
-                  setDraftDirty(true);
-                }}
-                onApplyCrop={handleApplyCrop}
-                onResetCrop={handleResetCrop}
-                savingCrop={updateCropMutation.isPending}
-                onUploadStartFrame={(file) => uploadStartFrameMutation.mutate(file)}
-                uploadingStartFrame={uploadStartFrameMutation.isPending}
-                onGenerateStartFrame={() => setStartFrameModalOpen(true)}
-                onToggleHero={handleToggleHeroTake}
-                onExtendTake={(take) => extendTakeMutation.mutate(take)}
-                extendingTake={extendTakeMutation.isPending}
-                onExportTake={(take, format) =>
-                  exportTakeMutation.mutate({ takeId: take.id, format })
-                }
-                exportingFormat={
-                  exportTakeMutation.isPending
-                    ? exportTakeMutation.variables.format
-                    : null
-                }
-                runningTake={activeShotRunningTake}
-                liveProgress={activeStageProgress ?? null}
-                livePreviewUrl={activeStagePreviewUrl}
-                watchLive={watchLiveEnabled}
-                onWatchLiveChange={setWatchLiveEnabled}
-                onCancelTake={(takeId) => cancelTakeMutation.mutate(takeId)}
-                cancellingTake={
-                  cancelTakeMutation.isPending &&
-                  cancelTakeMutation.variables === activeShotRunningTake?.id
-                }
-              />
+              {showWelcomeHero ? (
+                <WelcomeHero
+                  onPlanAndDirect={handlePlanAndDirectFromHero}
+                  launchingFilm={
+                    launchingHeroFilm || createProjectMutation.isPending
+                  }
+                  onUploadStartFrame={(file) =>
+                    uploadStartFrameMutation.mutate(file)
+                  }
+                  uploadingStartFrame={uploadStartFrameMutation.isPending}
+                  onOpenGpuSetup={() => setSetupWizardOpen(true)}
+                  onGenerateStartFrame={() => {
+                    void handleGenerateStartFrameFromHero();
+                  }}
+                  activeTierLabel={TIER_LABELS[activeTierId] ?? activeTierId}
+                  engineModeLabel={engineModeLabel}
+                />
+              ) : (
+                <>
+                  <StageViewport
+                    ref={stageRef}
+                    shot={activeShot}
+                    presetName={activePreset?.name ?? activeShot?.preset_id ?? null}
+                    aspectRatio={draft.params.aspect_ratio}
+                    startFrameAsset={startFrameAsset}
+                    takes={takes}
+                    selectedTake={selectedTake}
+                    compareMode={compareMode}
+                    compareTakeB={effectiveCompareTakeB}
+                    compareSplitPosition={compareSplitPercent}
+                    onCompareSplitPositionChange={setCompareSplitPercent}
+                    onCompareModeChange={handleCompareModeChange}
+                    onSelectCompareTakeB={(takeId) => setCompareTakeBId(takeId)}
+                    viewMode={stageMode}
+                    onViewModeChange={setStageMode}
+                    cropperOpen={cropperOpen}
+                    onCropperOpenChange={setCropperOpen}
+                    onAspectRatioChange={(nextRatio) => {
+                      setDraft((prev) => ({
+                        ...prev,
+                        params: { ...prev.params, aspect_ratio: nextRatio },
+                      }));
+                      setDraftDirty(true);
+                    }}
+                    onApplyCrop={handleApplyCrop}
+                    onResetCrop={handleResetCrop}
+                    savingCrop={updateCropMutation.isPending}
+                    onUploadStartFrame={(file) =>
+                      uploadStartFrameMutation.mutate(file)
+                    }
+                    uploadingStartFrame={uploadStartFrameMutation.isPending}
+                    onGenerateStartFrame={() => setStartFrameModalOpen(true)}
+                    onToggleHero={handleToggleHeroTake}
+                    onExtendTake={(take) => extendTakeMutation.mutate(take)}
+                    extendingTake={extendTakeMutation.isPending}
+                    onExportTake={(take, format) =>
+                      exportTakeMutation.mutate({ takeId: take.id, format })
+                    }
+                    exportingFormat={
+                      exportTakeMutation.isPending
+                        ? exportTakeMutation.variables.format
+                        : null
+                    }
+                    runningTake={activeShotRunningTake}
+                    liveProgress={activeStageProgress ?? null}
+                    livePreviewUrl={activeStagePreviewUrl}
+                    watchLive={watchLiveEnabled}
+                    onWatchLiveChange={setWatchLiveEnabled}
+                    onCancelTake={(takeId) => cancelTakeMutation.mutate(takeId)}
+                    cancellingTake={
+                      cancelTakeMutation.isPending &&
+                      cancelTakeMutation.variables === activeShotRunningTake?.id
+                    }
+                  />
 
-              <TakeBin
-                takes={takes}
-                shotTitle={activeShot?.title ?? null}
-                selectedTakeId={effectiveTakeId}
-                heroTakeId={activeShot?.hero_take_id ?? null}
-                compareTakeBId={effectiveCompareTakeB?.id ?? null}
-                compareActive={compareMode !== "off"}
-                onSelectTake={handleSelectTakeFromBin}
-                onToggleHero={handleToggleHeroTake}
-                onSetCompareB={handleSetCompareB}
-                onRestoreSettings={handleRestoreTakeSettings}
-                onExtendTake={(take) => extendTakeMutation.mutate(take)}
-                extendingTakeId={
-                  extendTakeMutation.isPending
-                    ? (extendTakeMutation.variables?.id ?? null)
-                    : null
-                }
-              />
+                  <TakeBin
+                    takes={takes}
+                    shotTitle={activeShot?.title ?? null}
+                    selectedTakeId={effectiveTakeId}
+                    heroTakeId={activeShot?.hero_take_id ?? null}
+                    compareTakeBId={effectiveCompareTakeB?.id ?? null}
+                    compareActive={compareMode !== "off"}
+                    onSelectTake={handleSelectTakeFromBin}
+                    onToggleHero={handleToggleHeroTake}
+                    onSetCompareB={handleSetCompareB}
+                    onRestoreSettings={handleRestoreTakeSettings}
+                    onExtendTake={(take) => extendTakeMutation.mutate(take)}
+                    extendingTakeId={
+                      extendTakeMutation.isPending
+                        ? (extendTakeMutation.variables?.id ?? null)
+                        : null
+                    }
+                  />
+                </>
+              )}
             </section>
 
             {/* RIGHT DOCK: Shot Inspector */}
@@ -2745,6 +2965,7 @@ export function StudioShell() {
         open={isSetupWizardVisible}
         onClose={handleCloseSetupWizard}
         onComplete={(updatedStatus) => {
+          persistOnboardingDismissed();
           setWizardDismissed(true);
           setSetupWizardOpen(false);
           queryClient.setQueryData(["system-status"], updatedStatus);
@@ -2761,6 +2982,9 @@ export function StudioShell() {
         }}
         systemStatus={systemStatus}
         allowDismiss
+        isFirstRunAutoPopup={isFirstRunAutoPopup}
+        onExplorePreview={handleExplorePreview}
+        downloadProgressByModel={downloadProgressByModel}
       />
 
       {/* LOCAL START-FRAME STUDIO MODAL */}
@@ -2784,12 +3008,19 @@ export function StudioShell() {
       {/* PROMPT-TO-FILM DIRECTOR MODAL */}
       <PromptToFilmModal
         open={promptToFilmModalOpen}
-        onClose={() => setPromptToFilmModalOpen(false)}
+        onClose={() => {
+          setPromptToFilmModalOpen(false);
+          setPromptToFilmPrefill(null);
+        }}
         projectId={effectiveProjectId}
         projectName={activeProject?.name ?? null}
         defaultAspectRatio={
           activeProject?.default_aspect_ratio ?? draft.params.aspect_ratio
         }
+        initialPrompt={promptToFilmPrefill?.prompt}
+        initialVisualStyle={promptToFilmPrefill?.visualStyle}
+        initialTitle={promptToFilmPrefill?.title}
+        initialTargetDurationSec={promptToFilmPrefill?.targetDurationSec}
         presets={presets}
         systemStatus={systemStatus}
         characterRefs={characterRefAssets}

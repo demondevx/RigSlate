@@ -5,14 +5,15 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Response, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from rigslate_server.api.deps import AppState, get_state
+from rigslate_server.api.system import resolve_active_tier
 from rigslate_server.config import HardwareTierId
-from rigslate_server.errors import ResourceNotFoundError, RigSlateError
+from rigslate_server.errors import ConflictError, ResourceNotFoundError, RigSlateError
 from rigslate_server.models.downloader import ModelManager
 from rigslate_server.models.registry import (
     DiskUsageBreakdownOut,
@@ -66,6 +67,10 @@ _FILENAME_KEYS: tuple[str, ...] = (
     "filename",
 )
 _CORE_RENDER_KINDS: frozenset[str] = frozenset({"dit", "vae", "text_encoder", "clip_vision"})
+_VALID_TIER_IDS: frozenset[str] = frozenset(
+    {"tier_low_8g", "tier_mid_12g", "tier_std_16g", "tier_pro_24g"}
+)
+_ACTIVE_TRANSFER_STATUSES: frozenset[str] = frozenset({"queued", "downloading", "verifying"})
 
 
 class ModelDownloadAcceptedOut(BaseModel):
@@ -88,6 +93,36 @@ class ModelVerifyOut(BaseModel):
     size_bytes: int
     local_rel_path: str
     verified_at: str
+
+
+class ModelCleanupUnusedRequest(BaseModel):
+    """Request payload for removing unused optional models outside the active starter pack."""
+
+    tier_id: HardwareTierId | None = None
+    dry_run: bool = False
+
+
+class ModelCleanupUnusedResponse(BaseModel):
+    """Response payload detailing optional models deleted or previewed during cleanup."""
+
+    deleted_model_ids: list[str] = Field(default_factory=list)
+    freed_bytes: int = 0
+    protected_model_ids: list[str] = Field(default_factory=list)
+    dry_run: bool = False
+    disk_usage: DiskUsageBreakdownOut
+
+
+async def _resolve_cleanup_tier(
+    state: AppState,
+    tier_id: HardwareTierId | None,
+) -> HardwareTierId:
+    if tier_id is not None:
+        return tier_id
+    hw_profile: object = getattr(state, "hardware_profile", None)
+    profile_tier: object = getattr(hw_profile, "tier_id", None) if hw_profile is not None else None
+    if isinstance(profile_tier, str) and profile_tier in _VALID_TIER_IDS:
+        return cast(HardwareTierId, profile_tier)
+    return await resolve_active_tier(state)
 
 
 def _get_model_manager(state: AppState) -> ModelManager:
@@ -249,6 +284,21 @@ def _extract_active_model_ids(
         if resolved.get("upscale_2x") is True and "realesrgan_x4plus" in valid_ids:
             referenced.add("realesrgan_x4plus")
 
+        output_res = str(resolved.get("output_resolution") or "")
+        if output_res in {"1080p", "2k"}:
+            upscale_engine = str(resolved.get("upscale_engine") or "seedvr2_3b")
+            if upscale_engine == "realesrgan":
+                if "realesrgan_x4plus" in valid_ids:
+                    referenced.add("realesrgan_x4plus")
+            elif upscale_engine == "seedvr2_7b":
+                for seed_mid in ("seedvr2_7b_sharp_fp8", "seedvr2_ema_vae_fp16"):
+                    if seed_mid in valid_ids:
+                        referenced.add(seed_mid)
+            else:
+                for seed_mid in ("seedvr2_3b_fp8", "seedvr2_ema_vae_fp16"):
+                    if seed_mid in valid_ids:
+                        referenced.add(seed_mid)
+
         raw_interp = resolved.get("interpolate_fps")
         if (
             isinstance(raw_interp, int)
@@ -285,6 +335,72 @@ async def get_starter_packs(
 ) -> list[StarterPackSummary]:
     manager = _get_model_manager(state)
     return await manager.list_starter_packs()
+
+
+@router.post("/cleanup-unused", response_model=ModelCleanupUnusedResponse)
+async def cleanup_unused_models(
+    payload: ModelCleanupUnusedRequest | None = None,
+    state: AppState = Depends(get_state),
+) -> ModelCleanupUnusedResponse:
+    """Delete installed optional models outside the active starter pack and active jobs."""
+    req = payload if payload is not None else ModelCleanupUnusedRequest()
+    manager = _get_model_manager(state)
+
+    active_tier = await _resolve_cleanup_tier(state, req.tier_id)
+    starter_pack_ids: set[str] = set()
+    try:
+        starter_pack = manager.registry.get_starter_pack(active_tier)
+        starter_pack_ids.update(starter_pack.model_ids)
+    except ResourceNotFoundError:
+        pass
+
+    queue_takes = await state.repo.list_queue_takes()
+    active_take_model_ids = _extract_active_model_ids(
+        queue_takes,
+        registry=manager.registry,
+        presets_cache=state.presets_cache,
+    )
+
+    all_models = await manager.list_models()
+    downloading_model_ids: set[str] = set(manager.active_downloads.keys())
+    for model_status in all_models:
+        if model_status.status in _ACTIVE_TRANSFER_STATUSES or manager.is_downloading(
+            model_status.model_id
+        ):
+            downloading_model_ids.add(model_status.model_id)
+
+    protected_set: set[str] = starter_pack_ids | active_take_model_ids | downloading_model_ids
+    deleted_model_ids: list[str] = []
+    freed_bytes = 0
+
+    for model_status in all_models:
+        if not model_status.installed:
+            continue
+        if model_status.model_id in protected_set:
+            continue
+        if req.dry_run:
+            deleted_model_ids.append(model_status.model_id)
+            freed_bytes += model_status.installed_size_bytes
+            continue
+        try:
+            await manager.delete_model(
+                model_status.model_id,
+                active_model_ids=active_take_model_ids,
+            )
+        except ConflictError:
+            protected_set.add(model_status.model_id)
+            continue
+        deleted_model_ids.append(model_status.model_id)
+        freed_bytes += model_status.installed_size_bytes
+
+    disk_usage = await manager.disk_usage()
+    return ModelCleanupUnusedResponse(
+        deleted_model_ids=deleted_model_ids,
+        freed_bytes=freed_bytes,
+        protected_model_ids=sorted(protected_set),
+        dry_run=req.dry_run,
+        disk_usage=disk_usage,
+    )
 
 
 @router.post(

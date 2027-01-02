@@ -23,10 +23,12 @@ import {
 } from "../../api/client";
 import {
   type DiskUsageBreakdown,
+  type ModelCleanupUnusedResponse,
   type ModelKind,
   type ModelStatus,
   type ModelVerifyResult,
   type StarterPackSummary,
+  cleanupUnusedModels,
   deleteModel,
   downloadModel,
   getModelDiskUsage,
@@ -126,7 +128,7 @@ const STATUS_DOT_CLASSES: Record<StatusTone, string> = {
 };
 
 const STATUS_TEXT_CLASSES: Record<StatusTone, string> = {
-  neutral: "text-[#949BAE]",
+  neutral: "text-[#A3AAB9]",
   ready: "text-[#6FD9A1]",
   warn: "text-[#F0C05E]",
   error: "text-[#F799A4]",
@@ -193,6 +195,10 @@ function formatLicenseLabel(license: string): string {
     return "Apache 2.0";
   }
   return license;
+}
+
+function normalizeDirPath(raw: string): string {
+  return raw.trim().replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
 function matchesKindFilter(kind: ModelKind, filter: KindFilterTab): boolean {
@@ -527,6 +533,7 @@ export function ModelManagerView({
 }: ModelManagerViewProps) {
   const queryClient = useQueryClient();
 
+  const [localUpdatedStatus, setLocalUpdatedStatus] = useState<SystemStatus | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<KindFilterTab>("all");
   const [modelsDirDraft, setModelsDirDraft] = useState("");
@@ -536,6 +543,8 @@ export function ModelManagerView({
   const [bannerError, setBannerError] = useState<UiErrorState | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [cleanupPanelOpen, setCleanupPanelOpen] = useState(false);
+  const [cleanupPreview, setCleanupPreview] = useState<ModelCleanupUnusedResponse | null>(null);
   const [pendingDownloadIds, setPendingDownloadIds] = useState<Record<string, boolean>>({});
   const [pendingVerifyIds, setPendingVerifyIds] = useState<Record<string, boolean>>({});
   const [pendingDeleteIds, setPendingDeleteIds] = useState<Record<string, boolean>>({});
@@ -552,7 +561,12 @@ export function ModelManagerView({
     enabled: externalSystemStatus === undefined,
   });
 
-  const effectiveSystemStatus = externalSystemStatus ?? systemStatusQuery.data ?? null;
+  useEffect(() => {
+    setLocalUpdatedStatus(null);
+  }, [externalSystemStatus]);
+
+  const effectiveSystemStatus =
+    localUpdatedStatus ?? externalSystemStatus ?? systemStatusQuery.data ?? null;
 
   const hasActiveWsDownload = useMemo(() => {
     for (const progress of Object.values(downloadProgressByModel)) {
@@ -635,8 +649,36 @@ export function ModelManagerView({
 
   const invalidateModelCaches = () => {
     void queryClient.invalidateQueries({ queryKey: ["models"] });
+    void queryClient.invalidateQueries({ queryKey: ["models", "disk-usage"] });
+    void queryClient.invalidateQueries({ queryKey: ["models", "starter-packs"] });
     void queryClient.invalidateQueries({ queryKey: ["presets"] });
   };
+
+  const applyModelsDirMutation = useMutation({
+    mutationFn: (modelsDir: string) =>
+      updateSystemSettings({
+        models_dir: modelsDir,
+      }),
+    onSuccess: (updatedStatus) => {
+      setBannerError(null);
+      setLocalUpdatedStatus(updatedStatus);
+      setModelsDirDraft(updatedStatus.models_dir);
+      setPathsDirty(
+        normalizeDirPath(projectsRootDraft) !== normalizeDirPath(updatedStatus.projects_root),
+      );
+      setCleanupPanelOpen(false);
+      setCleanupPreview(null);
+      setPathsNotice(`Models folder switched to ${updatedStatus.models_dir}.`);
+      onSettingsUpdated?.(updatedStatus);
+      queryClient.setQueryData(["system-status"], updatedStatus);
+      void queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      invalidateModelCaches();
+    },
+    onError: (error) => {
+      setPathsNotice(null);
+      setBannerError(normalizeError(error, "Check Models Folder"));
+    },
+  });
 
   const saveStoragePathsMutation = useMutation({
     mutationFn: (payload: { models_dir: string; projects_root: string }) =>
@@ -646,17 +688,67 @@ export function ModelManagerView({
       }),
     onSuccess: (updatedStatus) => {
       setBannerError(null);
+      setLocalUpdatedStatus(updatedStatus);
       setPathsDirty(false);
       setModelsDirDraft(updatedStatus.models_dir);
       setProjectsRootDraft(updatedStatus.projects_root);
+      setCleanupPanelOpen(false);
+      setCleanupPreview(null);
       setPathsNotice("Storage paths updated.");
       onSettingsUpdated?.(updatedStatus);
+      queryClient.setQueryData(["system-status"], updatedStatus);
       void queryClient.invalidateQueries({ queryKey: ["system-status"] });
       invalidateModelCaches();
     },
     onError: (error) => {
       setPathsNotice(null);
       setBannerError(normalizeError(error, "Check Storage Paths"));
+    },
+  });
+
+  const cleanupDryRunMutation = useMutation({
+    mutationFn: (tierId: HardwareTierId | null) =>
+      cleanupUnusedModels({
+        tier_id: tierId,
+        dry_run: true,
+      }),
+    onSuccess: (result) => {
+      setCleanupPreview(result);
+    },
+    onError: () => {
+      // Fallback to local calculation if dry-run preview endpoint is unavailable.
+      setCleanupPreview(null);
+    },
+  });
+
+  const cleanupExecuteMutation = useMutation({
+    mutationFn: (tierId: HardwareTierId | null) =>
+      cleanupUnusedModels({
+        tier_id: tierId,
+        dry_run: false,
+      }),
+    onSuccess: (result) => {
+      setBannerError(null);
+      setCleanupPanelOpen(false);
+      setCleanupPreview(null);
+      queryClient.setQueryData(["models", "disk-usage"], result.disk_usage);
+      const removedCount = result.deleted_model_ids.length;
+      if (removedCount > 0) {
+        setActionNotice(
+          `Removed ${removedCount} unused optional ${
+            removedCount === 1 ? "model" : "models"
+          } and reclaimed ${formatBytes(result.freed_bytes)}. Active starter pack weights preserved.`,
+        );
+      } else {
+        setActionNotice(
+          "No unused optional models were removed. Active starter pack weights remain protected.",
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: ["system-status"] });
+      invalidateModelCaches();
+    },
+    onError: (error) => {
+      setBannerError(normalizeError(error, "Wait for Active Render"));
     },
   });
 
@@ -847,6 +939,20 @@ export function ModelManagerView({
 
   const diskSegments = useMemo(() => buildDiskSegments(diskUsage), [diskUsage]);
 
+  const handleApplyModelsFolder = () => {
+    setPathsNotice(null);
+    const modelsErr = validateStoragePath(modelsDirDraft, "Models Cache Dir");
+    if (modelsErr) {
+      setBannerError({
+        errorCode: "INVALID_PATH",
+        message: modelsErr,
+        primaryAction: "Check Models Folder",
+      });
+      return;
+    }
+    applyModelsDirMutation.mutate(modelsDirDraft.trim());
+  };
+
   const handleSaveStoragePaths = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setPathsNotice(null);
@@ -950,16 +1056,50 @@ export function ModelManagerView({
 
   const activeTierId = effectiveSystemStatus?.hardware.active_tier ?? null;
   const detectedTierId = effectiveSystemStatus?.hardware.detected_tier ?? null;
+  const installedBytes = diskUsage?.total_installed_bytes ?? 0;
   const freeDiskBytes = diskUsage?.disk_free_bytes ?? 0;
   const totalDiskBytes = diskUsage?.disk_total_bytes ?? 0;
+  const isLowDiskWarning = diskUsage !== undefined && freeDiskBytes < LOW_DISK_WARN_BYTES;
+  const isCriticalDiskWarning = diskUsage !== undefined && freeDiskBytes < CRITICAL_DISK_BYTES;
   const freeDiskTone: StatusTone =
     diskUsage === undefined
       ? "neutral"
-      : freeDiskBytes < CRITICAL_DISK_BYTES
+      : isCriticalDiskWarning
         ? "error"
-        : freeDiskBytes < LOW_DISK_WARN_BYTES
+        : isLowDiskWarning
           ? "warn"
           : "ready";
+
+  const diskMeterMetrics = useMemo(() => {
+    if (!diskUsage) {
+      return {
+        installedPct: 0,
+        otherUsedPct: 0,
+        usedTotalPct: 0,
+        otherUsedBytes: 0,
+      };
+    }
+    if (totalDiskBytes > 0) {
+      const usedBytes = Math.max(0, totalDiskBytes - freeDiskBytes);
+      const otherUsedBytes = Math.max(0, usedBytes - installedBytes);
+      const installedPct = Math.min(100, (installedBytes / totalDiskBytes) * 100);
+      const otherUsedPct = Math.min(100 - installedPct, (otherUsedBytes / totalDiskBytes) * 100);
+      return {
+        installedPct,
+        otherUsedPct,
+        usedTotalPct: Math.min(100, Math.round((usedBytes / totalDiskBytes) * 100)),
+        otherUsedBytes,
+      };
+    }
+    const denominator = installedBytes + freeDiskBytes;
+    const installedPct = denominator > 0 ? Math.min(100, (installedBytes / denominator) * 100) : 0;
+    return {
+      installedPct,
+      otherUsedPct: 0,
+      usedTotalPct: Math.round(installedPct),
+      otherUsedBytes: 0,
+    };
+  }, [diskUsage, freeDiskBytes, installedBytes, totalDiskBytes]);
 
   const recommendedPack = useMemo(() => {
     if (starterPacks.length === 0) {
@@ -972,6 +1112,55 @@ export function ModelManagerView({
       null
     );
   }, [activeTierId, detectedTierId, starterPacks]);
+
+  const protectedStarterModelIds = useMemo(() => {
+    const ids = new Set<string>(recommendedPack?.model_ids ?? []);
+    if (cleanupPreview) {
+      for (const id of cleanupPreview.protected_model_ids) {
+        ids.add(id);
+      }
+    }
+    return ids;
+  }, [cleanupPreview, recommendedPack]);
+
+  const localUnusedSummary = useMemo(() => {
+    const removableModels: ModelStatus[] = [];
+    let reclaimableBytes = 0;
+
+    for (const model of models) {
+      const state = resolvedStateByModel.get(model.model_id);
+      const isInstalled = state ? state.isInstalled : model.installed;
+      const isBusy = state?.isActiveTransfer ?? false;
+      if (isInstalled && !isBusy && !protectedStarterModelIds.has(model.model_id)) {
+        removableModels.push(model);
+        reclaimableBytes += model.installed_size_bytes || model.size_bytes;
+      }
+    }
+
+    return {
+      removableModels,
+      removableIds: removableModels.map((model) => model.model_id),
+      reclaimableBytes,
+      protectedCount: protectedStarterModelIds.size,
+    };
+  }, [models, protectedStarterModelIds, resolvedStateByModel]);
+
+  const resolvedCleanupSummary = useMemo(() => {
+    if (cleanupPreview) {
+      return {
+        modelIds: cleanupPreview.deleted_model_ids,
+        count: cleanupPreview.deleted_model_ids.length,
+        freedBytes: cleanupPreview.freed_bytes,
+        protectedCount: cleanupPreview.protected_model_ids.length,
+      };
+    }
+    return {
+      modelIds: localUnusedSummary.removableIds,
+      count: localUnusedSummary.removableIds.length,
+      freedBytes: localUnusedSummary.reclaimableBytes,
+      protectedCount: localUnusedSummary.protectedCount,
+    };
+  }, [cleanupPreview, localUnusedSummary]);
 
   const recommendedPackStats = useMemo(() => {
     if (!recommendedPack) {
@@ -1022,8 +1211,9 @@ export function ModelManagerView({
         : recommendedPack.remaining_download_bytes;
     const remainingGiB = remainingBytes / BYTES_PER_GB;
     const freeDiskGb =
-      effectiveSystemStatus?.hardware.disk_free_gb ??
-      (diskUsage ? diskUsage.disk_free_bytes / BYTES_PER_GB : null);
+      diskUsage !== undefined
+        ? diskUsage.disk_free_bytes / BYTES_PER_GB
+        : (effectiveSystemStatus?.hardware.disk_free_gb ?? null);
     const diskBelowPackSize =
       freeDiskGb !== null && !isReady && freeDiskGb < Math.max(remainingGiB, 0.01);
     const diskBelowRecommended =
@@ -1058,6 +1248,18 @@ export function ModelManagerView({
     setConfirmLowDiskRecommended(false);
   }, [recommendedPackTierId]);
 
+  const handleOpenCleanupConfirmation = () => {
+    setBannerError(null);
+    if (cleanupPanelOpen) {
+      setCleanupPanelOpen(false);
+      setCleanupPreview(null);
+      return;
+    }
+    setCleanupPanelOpen(true);
+    setCleanupPreview(null);
+    cleanupDryRunMutation.mutate(activeTierId ?? detectedTierId);
+  };
+
   const handleDownloadRecommendedPack = async (bypassDiskWarning = false) => {
     if (!recommendedPack || !recommendedPackStats) {
       return;
@@ -1073,11 +1275,15 @@ export function ModelManagerView({
     await handleDownloadStarterPack(recommendedPack);
   };
 
+  const modelsDirModified =
+    modelsDirDraft.trim().length > 0 &&
+    normalizeDirPath(modelsDirDraft) !== normalizeDirPath(resolvedModelsDir);
+
   return (
     <section
       aria-label="Model Manager"
       className={[
-        "min-w-0 max-w-full overflow-x-hidden bg-[#08090C] text-[#F2F4F8]",
+        "min-w-0 max-w-full overflow-x-hidden bg-[#0B0C10] text-[#F2F4F8]",
         className,
       ]
         .filter(Boolean)
@@ -1085,25 +1291,25 @@ export function ModelManagerView({
     >
       <div className="mx-auto w-full max-w-6xl space-y-6">
         {/* Editorial Studio Header */}
-        <header className="flex flex-col gap-4 border-b border-white/[0.06] pb-5 sm:flex-row sm:items-end sm:justify-between">
+        <header className="flex flex-col gap-4 border-b border-white/[0.07] pb-5 sm:flex-row sm:items-end sm:justify-between">
           <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-lg font-semibold tracking-[-0.02em] text-[#F2F4F8]">
                 Model & Weight Manager
               </h1>
-              <span className="font-mono-tabular inline-flex items-center rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-0.5 text-[11px] text-[#949BAE]">
+              <span className="font-mono-tabular inline-flex items-center rounded-full border border-white/[0.09] bg-white/[0.04] px-2.5 py-0.5 text-[11px] text-[#A3AAB9]">
                 .safetensors / .gguf only
               </span>
               {effectiveSystemStatus && (
-                <span className="font-mono-tabular inline-flex items-center gap-1.5 rounded-full border border-[#E05A2B]/30 bg-[#E05A2B]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#F59B7A]">
+                <span className="font-mono-tabular inline-flex items-center gap-1.5 rounded-full border border-[#E05A2B]/35 bg-[#E05A2B]/12 px-2.5 py-0.5 text-[11px] font-medium text-[#F59B7A]">
                   <span className="h-1.5 w-1.5 rounded-full bg-[#E05A2B]" aria-hidden="true" />
                   {TIER_SHORT_LABELS[effectiveSystemStatus.hardware.active_tier]}
                 </span>
               )}
             </div>
-            <p className="max-w-2xl text-xs leading-relaxed text-[#949BAE]">
-              Ungated public Hugging Face open-weight downloads with HTTP Range resume and SHA-256
-              checksum verification.
+            <p className="max-w-2xl text-xs leading-relaxed text-[#A3AAB9]">
+              Ungated public Hugging Face open-weight downloads with HTTP Range resume, SHA-256
+              checksum verification, drive switching, and one-click disk cleanup.
             </p>
           </div>
 
@@ -1114,7 +1320,7 @@ export function ModelManagerView({
                 size="sm"
                 onClick={onOpenSetupWizard}
                 leftIcon={<SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />}
-                className="rounded-xl border-white/[0.08] bg-[#12141B] text-[#E5E8F0] enabled:hover:border-white/[0.15] enabled:hover:bg-[#191C26]"
+                className="rounded-xl border-white/[0.09] bg-[#171A22] text-[#E5E8F0] enabled:hover:border-white/[0.16] enabled:hover:bg-[#1E222D]"
               >
                 Hardware Setup
               </Button>
@@ -1129,7 +1335,7 @@ export function ModelManagerView({
                 starterPacksQuery.isFetching
               }
               leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
-              className="rounded-xl border-white/[0.08] bg-[#12141B] text-[#E5E8F0] enabled:hover:border-white/[0.15] enabled:hover:bg-[#191C26]"
+              className="rounded-xl border-white/[0.09] bg-[#171A22] text-[#E5E8F0] enabled:hover:border-white/[0.16] enabled:hover:bg-[#1E222D]"
             >
               Refresh
             </Button>
@@ -1153,20 +1359,20 @@ export function ModelManagerView({
           <div
             role="status"
             aria-live="polite"
-            className="flex items-center justify-between gap-3 rounded-xl border border-[#3FB97C]/25 bg-[#3FB97C]/[0.08] px-4 py-2.5 text-xs text-[#E5F7EE]"
+            className="flex items-center justify-between gap-3 rounded-xl border border-[#3FB97C]/30 bg-[#3FB97C]/[0.09] px-4 py-2.5 text-xs text-[#E5F7EE]"
           >
             <div className="flex min-w-0 items-center gap-2.5">
               <CheckCircle2
                 className="h-4 w-4 shrink-0 text-[#3FB97C]"
                 aria-hidden="true"
               />
-              <span className="truncate">{actionNotice}</span>
+              <span className="break-words">{actionNotice}</span>
             </div>
             <button
               type="button"
               onClick={() => setActionNotice(null)}
               aria-label="Dismiss notification"
-              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[28px] sm:min-w-[28px] shrink-0 items-center justify-center rounded-lg text-[#949BAE] transition-colors hover:bg-white/[0.08] hover:text-[#F2F4F8]"
+              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-[#A3AAB9] transition-colors hover:bg-white/[0.08] hover:text-[#F2F4F8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] sm:min-h-[28px] sm:min-w-[28px]"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -1177,7 +1383,7 @@ export function ModelManagerView({
         {recommendedPack && recommendedPackStats && (
           <section
             aria-label="Recommended Pack for My GPU"
-            className="relative overflow-hidden rounded-2xl border border-[#E05A2B]/30 bg-[#12141B] p-5"
+            className="relative overflow-hidden rounded-2xl border border-[#E05A2B]/35 bg-[#12141A] p-5"
           >
             <div
               aria-hidden="true"
@@ -1190,7 +1396,7 @@ export function ModelManagerView({
                   <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-[#F2F4F8]">
                     Recommended Pack for My GPU
                   </h2>
-                  <span className="font-mono-tabular inline-flex items-center rounded-full border border-[#E05A2B]/30 bg-[#E05A2B]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#F59B7A]">
+                  <span className="font-mono-tabular inline-flex items-center rounded-full border border-[#E05A2B]/35 bg-[#E05A2B]/12 px-2.5 py-0.5 text-[11px] font-medium text-[#F59B7A]">
                     {TIER_SHORT_LABELS[recommendedPack.tier_id]}
                   </span>
                 </div>
@@ -1201,7 +1407,7 @@ export function ModelManagerView({
                 </p>
 
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono-tabular text-[11px]">
-                  <span className="text-[#949BAE]">
+                  <span className="text-[#A3AAB9]">
                     Cached: {recommendedPackStats.installedCount} / {recommendedPack.model_ids.length} files
                   </span>
                   {recommendedPackStats.freeDiskGb !== null && (
@@ -1219,7 +1425,7 @@ export function ModelManagerView({
                     </span>
                   )}
                   {!recommendedPackStats.isReady && recommendedPackStats.remainingBytes > 0 && (
-                    <span className="text-[#C7CCD9]">
+                    <span className="text-[#D4D9E5]">
                       Remaining: {recommendedPackStats.remainingGiB.toFixed(2)} GiB
                     </span>
                   )}
@@ -1229,7 +1435,7 @@ export function ModelManagerView({
                   recommendedPackStats.freeDiskGb !== null && (
                     <div
                       role="alert"
-                      className="flex items-start gap-2 rounded-xl border border-[#E04F5F]/35 bg-[#201216] px-3 py-2 text-[11px] text-[#F799A4]"
+                      className="flex items-start gap-2 rounded-xl border border-[#E04F5F]/40 bg-[#201216] px-3 py-2 text-[11px] text-[#F799A4]"
                     >
                       <AlertTriangle
                         className="mt-0.5 h-3.5 w-3.5 shrink-0"
@@ -1238,7 +1444,7 @@ export function ModelManagerView({
                       <span>
                         Pre-flight disk check: {recommendedPackStats.freeDiskGb.toFixed(1)} GiB free
                         is below the {recommendedPackStats.remainingGiB.toFixed(2)} GiB required for
-                        missing pack files. Free disk space or change Models Cache Dir before
+                        missing pack files. Free disk space or switch Models Cache Dir below before
                         downloading.
                       </span>
                     </div>
@@ -1249,7 +1455,7 @@ export function ModelManagerView({
                   recommendedPackStats.freeDiskGb !== null && (
                     <div
                       role="status"
-                      className="flex items-start gap-2 rounded-xl border border-[#E2A93B]/30 bg-[#1E1910] px-3 py-2 text-[11px] text-[#F0C05E]"
+                      className="flex items-start gap-2 rounded-xl border border-[#E2A93B]/35 bg-[#1E1910] px-3 py-2 text-[11px] text-[#F0C05E]"
                     >
                       <HardDrive
                         className="mt-0.5 h-3.5 w-3.5 shrink-0"
@@ -1282,7 +1488,7 @@ export function ModelManagerView({
                       variant="secondary"
                       size="md"
                       onClick={() => setConfirmLowDiskRecommended(false)}
-                      className="w-full rounded-xl border-white/[0.10] bg-white/[0.04] text-[#F2F4F8] sm:w-auto"
+                      className="w-full rounded-xl border-white/[0.12] bg-white/[0.05] text-[#F2F4F8] sm:w-auto"
                     >
                       Cancel
                     </Button>
@@ -1323,39 +1529,244 @@ export function ModelManagerView({
           </section>
         )}
 
-        {/* Unified Disk Usage Telemetry & Custom Storage Paths Surface */}
-        <div className="overflow-hidden rounded-2xl border border-white/[0.07] bg-[#12141B]">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
+        {/* Unified Model Disk Manager: Disk Space Meter, Cleanup, Breakdown & Drive Switcher */}
+        <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#12141A]">
+          <div className="flex flex-col gap-3 border-b border-white/[0.07] px-5 py-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="min-w-0">
-              <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-[#F2F4F8]">
-                Disk Usage Breakdown
-              </h2>
-              <p className="mt-0.5 text-xs text-[#949BAE]">
-                Installed weight footprint by component kind and local storage directories
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-[#F2F4F8]">
+                  Disk Usage Breakdown
+                </h2>
+                {isCriticalDiskWarning ? (
+                  <span
+                    role="status"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[#E04F5F]/45 bg-[#E04F5F]/15 px-2.5 py-0.5 font-mono-tabular text-[11px] font-medium text-[#F799A4]"
+                  >
+                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>Critical Disk (&lt; 2 GB free)</span>
+                  </span>
+                ) : isLowDiskWarning ? (
+                  <span
+                    role="status"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[#E2A93B]/40 bg-[#E2A93B]/12 px-2.5 py-0.5 font-mono-tabular text-[11px] font-medium text-[#F0C05E]"
+                  >
+                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>Low Disk (&lt; 25 GB free)</span>
+                  </span>
+                ) : null}
+              </div>
+              <p className="mt-0.5 text-xs text-[#A3AAB9]">
+                Active Models drive meter, weight footprint by category, and one-click cleanup
               </p>
             </div>
-            <div className="font-mono-tabular inline-flex items-center gap-2 rounded-full border border-white/[0.07] bg-[#0B0C10] px-3 py-1 text-xs">
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT_CLASSES[freeDiskTone]}`}
-                aria-hidden="true"
-              />
-              <span className={STATUS_TEXT_CLASSES[freeDiskTone]}>
-                {diskUsage ? `${formatBytes(freeDiskBytes)} free` : "Checking disk..."}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="font-mono-tabular inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#0B0C10] px-3 py-1.5 text-xs">
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT_CLASSES[freeDiskTone]}`}
+                  aria-hidden="true"
+                />
+                <span className={STATUS_TEXT_CLASSES[freeDiskTone]}>
+                  {diskUsage ? `${formatBytes(freeDiskBytes)} free` : "Checking disk..."}
+                </span>
+              </div>
+
+              <Button
+                variant={localUnusedSummary.removableIds.length > 0 ? "danger" : "secondary"}
+                size="sm"
+                aria-expanded={cleanupPanelOpen}
+                loading={cleanupDryRunMutation.isPending}
+                onClick={handleOpenCleanupConfirmation}
+                leftIcon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                className="rounded-xl"
+              >
+                Delete Unused Models
+                {localUnusedSummary.removableIds.length > 0
+                  ? ` (${localUnusedSummary.removableIds.length})`
+                  : ""}
+              </Button>
+            </div>
+          </div>
+
+          {/* Inline Delete Unused Models Confirmation Bar */}
+          {cleanupPanelOpen && (
+            <div
+              role="region"
+              aria-label="Delete unused models confirmation"
+              className="border-b border-white/[0.07] bg-[#1A1519] px-5 py-4"
+            >
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                <div className="min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Trash2 className="h-4 w-4 shrink-0 text-[#F799A4]" aria-hidden="true" />
+                    <p className="text-xs font-semibold text-[#F2F4F8]">
+                      {cleanupDryRunMutation.isPending
+                        ? "Scanning installed optional models outside your active starter pack..."
+                        : resolvedCleanupSummary.count > 0
+                          ? `Remove ${resolvedCleanupSummary.count} unused optional ${
+                              resolvedCleanupSummary.count === 1 ? "model" : "models"
+                            } and reclaim ${formatBytes(resolvedCleanupSummary.freedBytes)}?`
+                          : "No unused optional models found on disk"}
+                    </p>
+                  </div>
+
+                  <p className="text-[11px] leading-relaxed text-[#C7CCD9]">
+                    {resolvedCleanupSummary.count > 0 ? (
+                      <>
+                        Active tier starter pack weights (
+                        <span className="font-mono-tabular text-[#6FD9A1]">
+                          {resolvedCleanupSummary.protectedCount} protected
+                        </span>
+                        ) will not be deleted.
+                      </>
+                    ) : (
+                      <>
+                        All currently cached weights belong to your active tier starter pack (
+                        <span className="font-mono-tabular text-[#6FD9A1]">
+                          {resolvedCleanupSummary.protectedCount} protected
+                        </span>
+                        ).
+                      </>
+                    )}
+                  </p>
+
+                  {resolvedCleanupSummary.count > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {resolvedCleanupSummary.modelIds.slice(0, 6).map((modelId) => {
+                        const match = modelsById.get(modelId);
+                        return (
+                          <span
+                            key={modelId}
+                            className="font-mono-tabular inline-flex items-center rounded-md border border-[#E04F5F]/30 bg-[#0B0C10]/80 px-2 py-0.5 text-[10px] text-[#F799A4]"
+                          >
+                            {match ? match.name : modelId}
+                          </span>
+                        );
+                      })}
+                      {resolvedCleanupSummary.modelIds.length > 6 && (
+                        <span className="font-mono-tabular text-[10px] text-[#A3AAB9]">
+                          +{resolvedCleanupSummary.modelIds.length - 6} more
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {resolvedCleanupSummary.count > 0 && (
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      loading={cleanupExecuteMutation.isPending}
+                      disabled={cleanupDryRunMutation.isPending}
+                      onClick={() => cleanupExecuteMutation.mutate(activeTierId ?? detectedTierId)}
+                      className="rounded-xl"
+                    >
+                      Confirm Delete ({formatBytes(resolvedCleanupSummary.freedBytes)})
+                    </Button>
+                  )}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={cleanupExecuteMutation.isPending}
+                    onClick={() => {
+                      setCleanupPanelOpen(false);
+                      setCleanupPreview(null);
+                    }}
+                    className="rounded-xl border-white/[0.12] bg-[#0B0C10] text-[#F2F4F8]"
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Active Models Drive Disk Space Meter */}
+          <div className="space-y-2.5 border-b border-white/[0.06] bg-[#151821] px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex min-w-0 items-center gap-2">
+                <HardDrive className="h-3.5 w-3.5 shrink-0 text-[#E05A2B]" aria-hidden="true" />
+                <span className="font-semibold text-[#F2F4F8]">Models Drive Disk Space Meter</span>
+                {resolvedModelsDir && (
+                  <span className="font-mono-tabular hidden truncate text-[11px] text-[#A3AAB9] sm:inline">
+                    ({resolvedModelsDir})
+                  </span>
+                )}
+              </div>
+              <span className="font-mono-tabular text-[11px] text-[#D4D9E5]">
+                {diskUsage
+                  ? `${formatBytes(installedBytes)} models / ${formatBytes(freeDiskBytes)} available`
+                  : "Measuring active Models drive..."}
               </span>
+            </div>
+
+            <div
+              role="progressbar"
+              aria-label="Models drive disk space meter"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={diskMeterMetrics.usedTotalPct}
+              className="flex h-3 w-full overflow-hidden rounded-full bg-[#0B0C10] p-[2px] ring-1 ring-inset ring-white/[0.08]"
+            >
+              {diskMeterMetrics.installedPct > 0 && (
+                <div
+                  title={`Installed models: ${formatBytes(installedBytes)}`}
+                  style={{ width: `${Math.max(diskMeterMetrics.installedPct, 2)}%` }}
+                  className="h-full rounded-l-full bg-[#E05A2B] transition-all duration-300"
+                />
+              )}
+              {diskMeterMetrics.otherUsedPct > 0 && (
+                <div
+                  title={`Other drive files: ${formatBytes(diskMeterMetrics.otherUsedBytes)}`}
+                  style={{ width: `${diskMeterMetrics.otherUsedPct}%` }}
+                  className={[
+                    "h-full bg-[#333A4D] transition-all duration-300",
+                    diskMeterMetrics.installedPct === 0 ? "rounded-l-full" : "",
+                  ].join(" ")}
+                />
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-1.5 font-mono-tabular text-[11px] text-[#A3AAB9]">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-[#E05A2B]" aria-hidden="true" />
+                  <span>Installed: {diskUsage ? formatBytes(installedBytes) : "--"}</span>
+                </span>
+                {diskUsage && totalDiskBytes > 0 && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-[#333A4D]" aria-hidden="true" />
+                    <span>Other files: {formatBytes(diskMeterMetrics.otherUsedBytes)}</span>
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={`h-2 w-2 rounded-full ${STATUS_DOT_CLASSES[freeDiskTone]}`}
+                    aria-hidden="true"
+                  />
+                  <span className={STATUS_TEXT_CLASSES[freeDiskTone]}>
+                    Available: {diskUsage ? formatBytes(freeDiskBytes) : "--"}
+                  </span>
+                </span>
+              </div>
+              {diskUsage && totalDiskBytes > 0 && (
+                <span>{diskMeterMetrics.usedTotalPct}% volume used</span>
+              )}
             </div>
           </div>
 
           {/* 3-Column Dark-Room Telemetry Band */}
           <div className="grid grid-cols-1 divide-y divide-white/[0.06] border-b border-white/[0.06] md:grid-cols-3 md:divide-x md:divide-y-0">
             <div className="px-5 py-4">
-              <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.06em] text-[#949BAE]">
+              <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.06em] text-[#A3AAB9]">
                 <HardDrive className="h-3.5 w-3.5 text-[#E05A2B]" aria-hidden="true" />
                 <span>Total Installed</span>
               </div>
               <p className="mt-2 font-mono-tabular text-2xl font-semibold tracking-[-0.02em] text-[#F2F4F8]">
                 {diskUsage ? formatBytes(diskUsage.total_installed_bytes) : "--"}
               </p>
-              <p className="mt-1 font-mono-tabular text-xs text-[#949BAE]">
+              <p className="mt-1 font-mono-tabular text-xs text-[#A3AAB9]">
                 {diskUsage
                   ? `${diskUsage.installed_model_count} ${
                       diskUsage.installed_model_count === 1 ? "weight" : "weights"
@@ -1365,14 +1776,14 @@ export function ModelManagerView({
             </div>
 
             <div className="px-5 py-4">
-              <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.06em] text-[#949BAE]">
+              <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.06em] text-[#A3AAB9]">
                 <Layers className="h-3.5 w-3.5 text-[#3FB97C]" aria-hidden="true" />
                 <span>Free Disk Space</span>
               </div>
               <p className="mt-2 font-mono-tabular text-2xl font-semibold tracking-[-0.02em] text-[#F2F4F8]">
                 {diskUsage ? formatBytes(freeDiskBytes) : "--"}
               </p>
-              <p className="mt-1 font-mono-tabular text-xs text-[#949BAE]">
+              <p className="mt-1 font-mono-tabular text-xs text-[#A3AAB9]">
                 {diskUsage && totalDiskBytes > 0
                   ? `of ${formatBytes(totalDiskBytes)} volume`
                   : "Local filesystem volume"}
@@ -1380,14 +1791,14 @@ export function ModelManagerView({
             </div>
 
             <div className="px-5 py-4">
-              <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.06em] text-[#949BAE]">
+              <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.06em] text-[#A3AAB9]">
                 <Download className="h-3.5 w-3.5 text-[#E2A93B]" aria-hidden="true" />
                 <span>Partial Downloads</span>
               </div>
               <p className="mt-2 font-mono-tabular text-2xl font-semibold tracking-[-0.02em] text-[#F2F4F8]">
                 {diskUsage ? formatBytes(diskUsage.partial_downloads_bytes) : "--"}
               </p>
-              <p className="mt-1 text-xs text-[#949BAE]">Resumable .part transfer cache</p>
+              <p className="mt-1 text-xs text-[#A3AAB9]">Resumable .part transfer cache</p>
             </div>
           </div>
 
@@ -1395,7 +1806,7 @@ export function ModelManagerView({
           <div className="space-y-3 px-5 py-4">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-medium text-[#E5E8F0]">Usage by Model Kind</span>
-              <span className="font-mono-tabular text-[11px] text-[#949BAE]">
+              <span className="font-mono-tabular text-[11px] text-[#A3AAB9]">
                 {diskSegments.length > 0
                   ? `${diskSegments.length} active categories`
                   : "No installed weights on disk"}
@@ -1403,7 +1814,7 @@ export function ModelManagerView({
             </div>
 
             <div
-              className="flex h-2.5 w-full gap-[2px] overflow-hidden rounded-full bg-[#08090C] p-[2px] ring-1 ring-inset ring-white/[0.06]"
+              className="flex h-2.5 w-full gap-[2px] overflow-hidden rounded-full bg-[#0B0C10] p-[2px] ring-1 ring-inset ring-white/[0.07]"
               role="img"
               aria-label={
                 diskSegments.length > 0
@@ -1426,7 +1837,7 @@ export function ModelManagerView({
                   />
                 ))
               ) : (
-                <div className="h-full w-full rounded-full bg-white/[0.04]" />
+                <div className="h-full w-full rounded-full bg-white/[0.05]" />
               )}
             </div>
 
@@ -1443,7 +1854,7 @@ export function ModelManagerView({
                       aria-hidden="true"
                     />
                     <span className="text-[#C7CCD9]">{segment.label}</span>
-                    <span className="font-mono-tabular text-[11px] text-[#949BAE]">
+                    <span className="font-mono-tabular text-[11px] text-[#A3AAB9]">
                       {formatBytes(segment.bytes)}
                     </span>
                   </div>
@@ -1452,16 +1863,16 @@ export function ModelManagerView({
             )}
           </div>
 
-          {/* Recessed Custom Storage Paths */}
+          {/* Inline Models Folder / Drive Switcher & Custom Storage Paths */}
           <form
             onSubmit={handleSaveStoragePaths}
-            className="space-y-3.5 border-t border-white/[0.06] bg-[#0D0F14]/70 px-5 py-4"
+            className="space-y-4 border-t border-white/[0.07] bg-[#0E1016] px-5 py-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <FolderOpen className="h-3.5 w-3.5 text-[#949BAE]" aria-hidden="true" />
+                <FolderOpen className="h-3.5 w-3.5 text-[#E05A2B]" aria-hidden="true" />
                 <h3 className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#E5E8F0]">
-                  Custom Storage Paths
+                  Models Folder / Drive Switcher
                 </h3>
               </div>
               {pathsNotice && (
@@ -1471,32 +1882,45 @@ export function ModelManagerView({
               )}
             </div>
 
-            <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <div className="min-w-0 space-y-1.5">
                 <label
                   htmlFor="model-manager-models-dir"
-                  className="block text-xs font-medium text-[#C7CCD9]"
+                  className="block text-xs font-medium text-[#D4D9E5]"
                 >
                   Models Cache Dir
                 </label>
-                <input
-                  id="model-manager-models-dir"
-                  type="text"
-                  value={modelsDirDraft}
-                  onChange={(event) => {
-                    setModelsDirDraft(event.target.value);
-                    setPathsDirty(true);
-                    setPathsNotice(null);
-                  }}
-                  placeholder="D:/RigSlate/models"
-                  className="font-mono-tabular min-h-[44px] sm:min-h-[38px] w-full min-w-0 rounded-xl border border-white/[0.07] bg-[#0B0C10] px-3.5 text-xs text-[#F2F4F8] placeholder:text-[#687083] transition-colors hover:border-white/[0.14] focus:border-[#E05A2B]/65"
-                />
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-stretch">
+                  <input
+                    id="model-manager-models-dir"
+                    type="text"
+                    value={modelsDirDraft}
+                    onChange={(event) => {
+                      setModelsDirDraft(event.target.value);
+                      setPathsDirty(true);
+                      setPathsNotice(null);
+                    }}
+                    placeholder="D:\RigSlateModels"
+                    className="font-mono-tabular min-h-[44px] w-full min-w-0 flex-1 rounded-xl border border-white/[0.09] bg-[#0B0C10] px-3.5 text-xs text-[#F2F4F8] placeholder:text-[#7E869A] transition-colors hover:border-white/[0.16] focus-visible:border-[#E05A2B]/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] sm:min-h-[38px]"
+                  />
+                  <Button
+                    variant={modelsDirModified ? "primary" : "secondary"}
+                    size="sm"
+                    loading={applyModelsDirMutation.isPending}
+                    disabled={modelsDirDraft.trim().length === 0 || saveStoragePathsMutation.isPending}
+                    onClick={handleApplyModelsFolder}
+                    leftIcon={<HardDrive className="h-3.5 w-3.5" aria-hidden="true" />}
+                    className="w-full shrink-0 rounded-xl sm:w-auto"
+                  >
+                    Apply Folder
+                  </Button>
+                </div>
               </div>
 
               <div className="min-w-0 space-y-1.5">
                 <label
                   htmlFor="model-manager-projects-root"
-                  className="block text-xs font-medium text-[#C7CCD9]"
+                  className="block text-xs font-medium text-[#D4D9E5]"
                 >
                   Projects Root Dir
                 </label>
@@ -1509,15 +1933,17 @@ export function ModelManagerView({
                     setPathsDirty(true);
                     setPathsNotice(null);
                   }}
-                  placeholder="D:/RigSlate/projects"
-                  className="font-mono-tabular min-h-[44px] sm:min-h-[38px] w-full min-w-0 rounded-xl border border-white/[0.07] bg-[#0B0C10] px-3.5 text-xs text-[#F2F4F8] placeholder:text-[#687083] transition-colors hover:border-white/[0.14] focus:border-[#E05A2B]/65"
+                  placeholder="D:\RigSlateProjects"
+                  className="font-mono-tabular min-h-[44px] w-full min-w-0 rounded-xl border border-white/[0.09] bg-[#0B0C10] px-3.5 text-xs text-[#F2F4F8] placeholder:text-[#7E869A] transition-colors hover:border-white/[0.16] focus-visible:border-[#E05A2B]/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] sm:min-h-[38px]"
                 />
               </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
-              <p className="text-[11px] text-[#949BAE]">
-                Point the model cache to a secondary NVMe or SSD to keep your OS drive clear.
+              <p className="text-[11px] text-[#A3AAB9]">
+                Move your model library to a secondary SSD or NVMe (for example{" "}
+                <code className="font-mono-tabular text-[#D4D9E5]">D:\RigSlateModels</code>) to
+                free OS drive space and refresh live disk availability immediately.
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 {pathsDirty && (
@@ -1530,7 +1956,7 @@ export function ModelManagerView({
                       setPathsDirty(false);
                       setPathsNotice(null);
                     }}
-                    className="rounded-xl text-[#949BAE] enabled:hover:bg-white/[0.06] enabled:hover:text-[#F2F4F8]"
+                    className="rounded-xl text-[#A3AAB9] enabled:hover:bg-white/[0.06] enabled:hover:text-[#F2F4F8]"
                   >
                     Reset
                   </Button>
@@ -1541,7 +1967,7 @@ export function ModelManagerView({
                   size="sm"
                   loading={saveStoragePathsMutation.isPending}
                   disabled={!pathsDirty}
-                  className="rounded-xl border-white/[0.09] bg-white/[0.05] text-[#F2F4F8] enabled:hover:border-white/[0.16] enabled:hover:bg-white/[0.09]"
+                  className="rounded-xl border-white/[0.10] bg-white/[0.05] text-[#F2F4F8] enabled:hover:border-white/[0.18] enabled:hover:bg-white/[0.09]"
                 >
                   Save Storage Paths
                 </Button>
@@ -1551,24 +1977,24 @@ export function ModelManagerView({
         </div>
 
         {/* Hardware Tier Starter Packs Surface */}
-        <div className="overflow-hidden rounded-2xl border border-white/[0.07] bg-[#12141B]">
+        <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#12141A]">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
             <div className="min-w-0">
               <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-[#F2F4F8]">
                 Hardware Tier Starter Packs
               </h2>
-              <p className="mt-0.5 text-xs text-[#949BAE]">
+              <p className="mt-0.5 text-xs text-[#A3AAB9]">
                 Pre-sized base weight bundles with exact download sizes shown before transfer
               </p>
             </div>
-            <span className="font-mono-tabular text-xs text-[#949BAE]">
+            <span className="font-mono-tabular text-xs text-[#A3AAB9]">
               {starterPacks.length || 4} tiers
             </span>
           </div>
 
           <div className="space-y-4 p-5">
             {/* Camera Preset Bulk Pack Strip */}
-            <div className="flex flex-col gap-3 rounded-xl border border-white/[0.06] bg-[#0B0C10] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-3 rounded-xl border border-white/[0.07] bg-[#0B0C10] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <span
@@ -1580,11 +2006,11 @@ export function ModelManagerView({
                   <span className="text-xs font-semibold text-[#F2F4F8]">
                     Camera Motion LoRA Pack
                   </span>
-                  <span className="font-mono-tabular text-[11px] text-[#949BAE]">
+                  <span className="font-mono-tabular text-[11px] text-[#A3AAB9]">
                     {cameraLoraSummary.installedCount} / {cameraLoraSummary.totalCount || 24} cached
                   </span>
                 </div>
-                <p className="mt-1 font-mono-tabular text-[11px] text-[#949BAE]">
+                <p className="mt-1 font-mono-tabular text-[11px] text-[#A3AAB9]">
                   {cameraLoraSummary.allReady
                     ? `All ${cameraLoraSummary.totalCount} camera preset LoRAs are verified locally (${formatBytes(
                         cameraLoraSummary.totalBytes,
@@ -1608,7 +2034,7 @@ export function ModelManagerView({
                     <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   )
                 }
-                className="w-full shrink-0 rounded-xl border-white/[0.09] bg-[#14171E] text-[#F2F4F8] enabled:hover:border-white/[0.16] enabled:hover:bg-[#1B1F2A] sm:w-auto"
+                className="w-full shrink-0 rounded-xl border-white/[0.10] bg-[#171A22] text-[#F2F4F8] enabled:hover:border-white/[0.18] enabled:hover:bg-[#1E222D] sm:w-auto"
               >
                 {cameraLoraSummary.allReady
                   ? "All 24 Camera Presets Installed"
@@ -1622,7 +2048,7 @@ export function ModelManagerView({
                 compact
                 title="Loading starter packs"
                 description="Calculating hardware tier weight budgets and local cache state."
-                className="rounded-xl border-white/[0.07] bg-[#14171E]"
+                className="rounded-xl border-white/[0.07] bg-[#171A22]"
               />
             ) : starterPacks.length === 0 ? (
               <EmptyState
@@ -1632,7 +2058,7 @@ export function ModelManagerView({
                 description="Refresh the model catalog to load hardware tier packs."
                 actionLabel="Refresh Catalog"
                 onAction={handleRefreshAll}
-                className="rounded-xl border-white/[0.07] bg-[#14171E]"
+                className="rounded-xl border-white/[0.07] bg-[#171A22]"
               />
             ) : (
               <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-4">
@@ -1706,10 +2132,10 @@ export function ModelManagerView({
                     <article
                       key={pack.tier_id}
                       className={[
-                        "relative flex min-w-0 flex-col justify-between gap-4 overflow-hidden rounded-2xl border bg-[#14171E] p-4 transition-colors",
+                        "relative flex min-w-0 flex-col justify-between gap-4 overflow-hidden rounded-2xl border bg-[#171A22] p-4 transition-colors",
                         isActiveTier
-                          ? "border-[#E05A2B]/35"
-                          : "border-white/[0.07] hover:border-white/[0.12]",
+                          ? "border-[#E05A2B]/40"
+                          : "border-white/[0.08] hover:border-white/[0.14]",
                       ].join(" ")}
                     >
                       {isHighlightedTier && (
@@ -1729,7 +2155,7 @@ export function ModelManagerView({
                           <span
                             className={[
                               "font-mono-tabular text-[11px] font-semibold uppercase tracking-[0.06em]",
-                              isActiveTier ? "text-[#F59B7A]" : "text-[#949BAE]",
+                              isActiveTier ? "text-[#F59B7A]" : "text-[#A3AAB9]",
                             ].join(" ")}
                           >
                             {TIER_SHORT_LABELS[pack.tier_id]}
@@ -1757,7 +2183,7 @@ export function ModelManagerView({
                           <h3 className="text-[13px] font-semibold leading-snug text-[#F2F4F8]">
                             {pack.name}
                           </h3>
-                          <p className="text-[11px] leading-relaxed text-[#949BAE]">
+                          <p className="text-[11px] leading-relaxed text-[#A3AAB9]">
                             {pack.description}
                           </p>
                         </div>
@@ -1765,7 +2191,7 @@ export function ModelManagerView({
                         {/* Clean Tabular File & GB Metadata */}
                         <div className="grid grid-cols-2 gap-3 border-y border-white/[0.06] py-2.5 font-mono-tabular">
                           <div>
-                            <span className="block text-[10px] uppercase tracking-[0.06em] text-[#7D8599]">
+                            <span className="block text-[10px] uppercase tracking-[0.06em] text-[#8E96AA]">
                               Pack Size
                             </span>
                             <span className="mt-0.5 block text-xs font-semibold text-[#F2F4F8]">
@@ -1773,7 +2199,7 @@ export function ModelManagerView({
                             </span>
                           </div>
                           <div>
-                            <span className="block text-[10px] uppercase tracking-[0.06em] text-[#7D8599]">
+                            <span className="block text-[10px] uppercase tracking-[0.06em] text-[#8E96AA]">
                               Rec. Free
                             </span>
                             <span className="mt-0.5 block text-xs font-semibold text-[#F2F4F8]">
@@ -1784,7 +2210,7 @@ export function ModelManagerView({
 
                         {/* Crisp Download Progress Rail */}
                         <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] text-[#949BAE]">
+                          <div className="flex items-center justify-between gap-2 font-mono-tabular text-[11px] text-[#A3AAB9]">
                             <span>
                               {effectiveInstalledCount} / {pack.model_ids.length} files cached
                             </span>
@@ -1798,7 +2224,7 @@ export function ModelManagerView({
                           </div>
                           <div
                             aria-hidden="true"
-                            className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]"
+                            className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.07]"
                           >
                             <div
                               className={[
@@ -1835,7 +2261,7 @@ export function ModelManagerView({
                           "rounded-xl",
                           isActiveTier && !effectiveReady
                             ? "shadow-sm shadow-[#E05A2B]/25"
-                            : "border-white/[0.08] bg-white/[0.04] text-[#E5E8F0] enabled:hover:border-white/[0.15] enabled:hover:bg-white/[0.08]",
+                            : "border-white/[0.09] bg-white/[0.05] text-[#E5E8F0] enabled:hover:border-white/[0.16] enabled:hover:bg-white/[0.09]",
                         ].join(" ")}
                       >
                         {effectiveReady
@@ -1853,28 +2279,28 @@ export function ModelManagerView({
         </div>
 
         {/* Filterable Model Registry Surface */}
-        <div className="overflow-hidden rounded-2xl border border-white/[0.07] bg-[#12141B]">
+        <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#12141A]">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
             <div className="min-w-0">
               <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-[#F2F4F8]">
                 Model Registry
               </h2>
-              <p className="mt-0.5 text-xs text-[#949BAE]">
+              <p className="mt-0.5 text-xs text-[#A3AAB9]">
                 Verify SHA-256 integrity, monitor active transfers, or remove unused local weights
               </p>
             </div>
-            <span className="font-mono-tabular text-xs text-[#949BAE]">
+            <span className="font-mono-tabular text-xs text-[#A3AAB9]">
               {filteredModels.length} / {models.length} models
             </span>
           </div>
 
           {/* Search & Kind Filter Tabs */}
-          <div className="border-b border-white/[0.06] bg-[#0D0F14]/60 px-5 py-3.5">
+          <div className="border-b border-white/[0.06] bg-[#0E1016] px-5 py-3.5">
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <div
                 role="tablist"
                 aria-label="Filter models by kind"
-                className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-white/[0.06] bg-[#0B0C10] p-1"
+                className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-white/[0.07] bg-[#0B0C10] p-1"
               >
                 {FILTER_TABS.map((tab) => {
                   const selected = activeFilter === tab.id;
@@ -1886,17 +2312,17 @@ export function ModelManagerView({
                       aria-selected={selected}
                       onClick={() => setActiveFilter(tab.id)}
                       className={[
-                        "inline-flex min-h-[44px] sm:min-h-[32px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors",
+                        "inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] sm:min-h-[32px]",
                         selected
-                          ? "bg-[#1A1E28] text-[#F2F4F8] ring-1 ring-white/[0.09]"
-                          : "text-[#949BAE] hover:text-[#F2F4F8]",
+                          ? "bg-[#1A1E28] text-[#F2F4F8] ring-1 ring-white/[0.10]"
+                          : "text-[#A3AAB9] hover:text-[#F2F4F8]",
                       ].join(" ")}
                     >
                       <span>{tab.label}</span>
                       <span
                         className={[
                           "font-mono-tabular text-[11px]",
-                          selected ? "text-[#F59B7A]" : "text-[#687083]",
+                          selected ? "text-[#F59B7A]" : "text-[#8E96AA]",
                         ].join(" ")}
                       >
                         {filterCounts[tab.id]}
@@ -1906,9 +2332,9 @@ export function ModelManagerView({
                 })}
               </div>
 
-              <div className="relative min-w-0 w-full lg:w-72">
+              <div className="relative w-full min-w-0 lg:w-72">
                 <Search
-                  className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#7D8599]"
+                  className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8E96AA]"
                   aria-hidden="true"
                 />
                 <input
@@ -1917,14 +2343,14 @@ export function ModelManagerView({
                   onChange={(event) => setSearchQuery(event.target.value)}
                   aria-label="Search models by name, filename, or license"
                   placeholder="Search name, .safetensors, .gguf..."
-                  className="min-h-[44px] sm:min-h-[36px] w-full min-w-0 rounded-xl border border-white/[0.07] bg-[#0B0C10] pl-9 pr-8 text-xs text-[#F2F4F8] placeholder:text-[#687083] transition-colors hover:border-white/[0.14] focus:border-[#E05A2B]/65"
+                  className="min-h-[44px] w-full min-w-0 rounded-xl border border-white/[0.08] bg-[#0B0C10] pl-9 pr-8 text-xs text-[#F2F4F8] placeholder:text-[#7E869A] transition-colors hover:border-white/[0.15] focus-visible:border-[#E05A2B]/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] sm:min-h-[36px]"
                 />
                 {searchQuery.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery("")}
                     aria-label="Clear search"
-                    className="absolute right-1.5 top-1/2 inline-flex min-h-[36px] min-w-[36px] sm:min-h-[26px] sm:min-w-[26px] -translate-y-1/2 items-center justify-center rounded-lg text-[#949BAE] hover:text-[#F2F4F8]"
+                    className="absolute right-1.5 top-1/2 inline-flex min-h-[36px] min-w-[36px] -translate-y-1/2 items-center justify-center rounded-lg text-[#A3AAB9] hover:text-[#F2F4F8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] sm:min-h-[26px] sm:min-w-[26px]"
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -1940,7 +2366,7 @@ export function ModelManagerView({
                 loading
                 title="Loading model registry"
                 description="Reading local weight inventory and verified SHA-256 metadata."
-                className="rounded-xl border-white/[0.07] bg-[#14171E]"
+                className="rounded-xl border-white/[0.07] bg-[#171A22]"
               />
             </div>
           ) : filteredModels.length === 0 ? (
@@ -1955,14 +2381,14 @@ export function ModelManagerView({
                   setSearchQuery("");
                   setActiveFilter("all");
                 }}
-                className="rounded-xl border-white/[0.07] bg-[#14171E]"
+                className="rounded-xl border-white/[0.07] bg-[#171A22]"
               />
             </div>
           ) : (
             <div>
               {/* Desktop Column Header */}
               <div
-                className="hidden border-b border-white/[0.06] px-5 py-2.5 text-[10px] font-medium uppercase tracking-[0.08em] text-[#7D8599] lg:grid lg:grid-cols-[minmax(0,2.25fr)_minmax(0,0.75fr)_minmax(0,0.65fr)_minmax(0,0.75fr)_minmax(0,1.25fr)_minmax(0,1.5fr)] lg:items-center lg:gap-4"
+                className="hidden border-b border-white/[0.06] px-5 py-2.5 text-[10px] font-medium uppercase tracking-[0.08em] text-[#8E96AA] lg:grid lg:grid-cols-[minmax(0,2.25fr)_minmax(0,0.75fr)_minmax(0,0.65fr)_minmax(0,0.75fr)_minmax(0,1.25fr)_minmax(0,1.5fr)] lg:items-center lg:gap-4"
                 aria-hidden="true"
               >
                 <span>Model & Artifact</span>
@@ -1979,6 +2405,7 @@ export function ModelManagerView({
                     resolvedStateByModel.get(model.model_id) ??
                     resolveModelState(model, downloadProgressByModel[model.model_id]);
                   const kindMeta = getKindMeta(model.kind);
+                  const isProtectedStarter = protectedStarterModelIds.has(model.model_id);
                   const isDownloadPending = Boolean(pendingDownloadIds[model.model_id]);
                   const isVerifyPending = Boolean(pendingVerifyIds[model.model_id]);
                   const isDeletePending = Boolean(pendingDeleteIds[model.model_id]);
@@ -1993,14 +2420,23 @@ export function ModelManagerView({
                       {/* Model Name & Artifact Filename */}
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[13px] font-medium text-[#F2F4F8] break-words">
+                          <span className="break-words text-[13px] font-medium text-[#F2F4F8]">
                             {model.name}
                           </span>
+                          {isProtectedStarter && (
+                            <span
+                              title="Included in active tier starter pack and protected from Delete Unused Models"
+                              className="inline-flex items-center gap-1 rounded-full border border-[#3FB97C]/30 bg-[#3FB97C]/10 px-2 py-0.5 text-[10px] font-medium text-[#6FD9A1]"
+                            >
+                              <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span>Starter Protected</span>
+                            </span>
+                          )}
                         </div>
-                        <p className="font-mono-tabular break-all text-[11px] text-[#949BAE]">
+                        <p className="font-mono-tabular break-all text-[11px] text-[#A3AAB9]">
                           {model.filename}
                         </p>
-                        <p className="font-mono-tabular truncate text-[10px] text-[#7D8599]">
+                        <p className="font-mono-tabular truncate text-[10px] text-[#8E96AA]">
                           {model.repo_id}
                         </p>
 
@@ -2037,7 +2473,7 @@ export function ModelManagerView({
 
                       {/* Kind & Minimum VRAM */}
                       <div className="flex flex-wrap items-center justify-between gap-2 lg:block">
-                        <span className="text-[11px] text-[#7D8599] lg:hidden">Kind</span>
+                        <span className="text-[11px] text-[#8E96AA] lg:hidden">Kind</span>
                         <div className="flex items-center gap-1.5 text-xs text-[#C7CCD9]">
                           <span
                             className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -2046,14 +2482,14 @@ export function ModelManagerView({
                           />
                           <span>{kindMeta.shortLabel}</span>
                         </div>
-                        <span className="font-mono-tabular hidden text-[10px] text-[#7D8599] lg:mt-0.5 lg:block">
+                        <span className="font-mono-tabular hidden text-[10px] text-[#8E96AA] lg:mt-0.5 lg:block">
                           Min {model.min_vram_gb} GB VRAM
                         </span>
                       </div>
 
                       {/* Exact Size */}
                       <div className="flex flex-wrap items-center justify-between gap-2 lg:block">
-                        <span className="text-[11px] text-[#7D8599] lg:hidden">Size</span>
+                        <span className="text-[11px] text-[#8E96AA] lg:hidden">Size</span>
                         <span className="font-mono-tabular text-xs font-medium text-[#E5E8F0]">
                           {formatBytes(model.size_bytes)}
                         </span>
@@ -2061,8 +2497,8 @@ export function ModelManagerView({
 
                       {/* Upstream License */}
                       <div className="flex flex-wrap items-center justify-between gap-2 lg:block">
-                        <span className="text-[11px] text-[#7D8599] lg:hidden">License</span>
-                        <span className="text-xs text-[#949BAE]">
+                        <span className="text-[11px] text-[#8E96AA] lg:hidden">License</span>
+                        <span className="text-xs text-[#A3AAB9]">
                           {formatLicenseLabel(model.license)}
                         </span>
                       </div>
@@ -2104,7 +2540,7 @@ export function ModelManagerView({
                                 style={{ width: `${state.percent}%` }}
                               />
                             </div>
-                            <div className="font-mono-tabular flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#949BAE]">
+                            <div className="font-mono-tabular flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#A3AAB9]">
                               <span>
                                 {formatBytes(state.bytesDone)} / {formatBytes(state.bytesTotal)}
                               </span>
@@ -2132,7 +2568,7 @@ export function ModelManagerView({
                               "rounded-full px-3",
                               state.isPartial
                                 ? ""
-                                : "border-white/[0.09] bg-white/[0.04] text-[#F2F4F8] enabled:hover:border-white/[0.16] enabled:hover:bg-white/[0.09]",
+                                : "border-white/[0.10] bg-white/[0.05] text-[#F2F4F8] enabled:hover:border-white/[0.18] enabled:hover:bg-white/[0.10]",
                             ].join(" ")}
                           >
                             {state.isActiveTransfer
@@ -2152,7 +2588,7 @@ export function ModelManagerView({
                               disabled={isDeletePending}
                               onClick={() => verifySingleMutation.mutate(model.model_id)}
                               leftIcon={<ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />}
-                              className="rounded-full border-white/[0.09] bg-white/[0.04] px-3 text-[#E5E8F0] enabled:hover:border-white/[0.16] enabled:hover:bg-white/[0.09]"
+                              className="rounded-full border-white/[0.10] bg-white/[0.05] px-3 text-[#E5E8F0] enabled:hover:border-white/[0.18] enabled:hover:bg-white/[0.10]"
                             >
                               Verify SHA-256
                             </Button>
@@ -2185,7 +2621,7 @@ export function ModelManagerView({
                               size="sm"
                               disabled={isDeletePending}
                               onClick={() => setConfirmDeleteId(null)}
-                              className="rounded-full border-white/[0.09] bg-white/[0.04] px-3 text-[#E5E8F0] enabled:hover:border-white/[0.16] enabled:hover:bg-white/[0.09]"
+                              className="rounded-full border-white/[0.10] bg-white/[0.05] px-3 text-[#E5E8F0] enabled:hover:border-white/[0.18] enabled:hover:bg-white/[0.10]"
                             >
                               Cancel
                             </Button>

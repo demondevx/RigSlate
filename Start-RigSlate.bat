@@ -11,6 +11,7 @@ set "FORCE_COMFYUI=0"
 set "REMOTE_URL="
 set "PORT=8420"
 set "NO_BROWSER=0"
+set "CREATE_SHORTCUT=0"
 
 :parse_args
 if "%~1"=="" goto args_done
@@ -51,6 +52,11 @@ if /i "!ARG1!"=="--no-browser" (
     shift
     goto parse_args
 )
+if /i "!ARG1!"=="--create-shortcut" (
+    set "CREATE_SHORTCUT=1"
+    shift
+    goto parse_args
+)
 if /i "!ARG1!"=="-h" goto show_help
 if /i "!ARG1!"=="--help" goto show_help
 if "!ARG1!"=="/?" goto show_help
@@ -68,13 +74,15 @@ echo.
 echo Options:
 echo   --mock               Start RigSlate in zero-GPU mock mode.
 echo   --comfyui            Start RigSlate with local ComfyUI inference engine.
-echo   --remote-url ^<url^>   Connect to a remote or Colab ComfyUI endpoint URL.
+echo   --remote-url ^<url^>   Advanced: connect to a remote ComfyUI endpoint URL.
 echo   --port ^<port^>        Local RigSlate port (default: 8420).
 echo   --no-browser         Do not open the RigSlate Studio URL in your browser.
+echo   --create-shortcut    Create a Windows Desktop shortcut for RigSlate Studio and exit.
 echo   -h, --help           Show this help text and exit.
 exit /b 0
 
 :args_done
+if "!CREATE_SHORTCUT!"=="1" goto create_shortcut
 set "PORT_BAD="
 for /f "delims=0123456789" %%X in ("!PORT!") do set "PORT_BAD=1"
 if defined PORT_BAD (
@@ -169,7 +177,7 @@ if defined REMOTE_URL (
     ) else (
         echo Note: No CUDA-capable NVIDIA GPU detected (8 GB+ VRAM recommended for local rendering^).
     )
-    echo       Starting RigSlate in Mock Mode. Pass --remote-url ^<url^> for Remote/Colab GPU Connect.
+    echo       Starting RigSlate in Mock Mode. Pass --remote-url ^<url^> for an advanced remote ComfyUI endpoint.
 )
 
 echo.
@@ -249,4 +257,23 @@ exit /b 0
 set "RIGSLATE_HEALTH_URL=http://127.0.0.1:!PORT!/api/v1/health"
 set "RIGSLATE_STUDIO_URL=http://127.0.0.1:!PORT!"
 start "" /b powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy ByPass -Command "$health=$env:RIGSLATE_HEALTH_URL; $studio=$env:RIGSLATE_STUDIO_URL; $deadline=(Get-Date).AddSeconds(45); while((Get-Date) -lt $deadline){ try { $r=Invoke-WebRequest -UseBasicParsing -Uri $health -TimeoutSec 2 -ErrorAction Stop; if($r.StatusCode -eq 200){ Start-Process $studio; break } } catch {}; Start-Sleep -Milliseconds 500 }" >nul 2>&1
+exit /b 0
+
+:create_shortcut
+set "RIGSLATE_SHORTCUT_TARGET=!REPO_ROOT!\Start-RigSlate.bat"
+set "RIGSLATE_SHORTCUT_WORKDIR=!REPO_ROOT!"
+set "RIGSLATE_SHORTCUT_DESC=RigSlate Local Cinema Studio"
+set "RIGSLATE_SHORTCUT_NAME=RigSlate Studio.lnk"
+set "PS_EXE=powershell"
+where powershell >nul 2>&1
+if errorlevel 1 (
+    if exist "!SystemRoot!\System32\WindowsPowerShell\v1.0\powershell.exe" (
+        set "PS_EXE=!SystemRoot!\System32\WindowsPowerShell\v1.0\powershell.exe"
+    )
+)
+"!PS_EXE!" -NoProfile -ExecutionPolicy ByPass -Command "$ErrorActionPreference='Stop'; $ws=New-Object -ComObject WScript.Shell; $desktop=$ws.SpecialFolders('Desktop'); if([string]::IsNullOrWhiteSpace($desktop)){ $desktop=[Environment]::GetFolderPath('Desktop') }; if([string]::IsNullOrWhiteSpace($desktop)){ $desktop=Join-Path $env:USERPROFILE 'Desktop' }; if(-not (Test-Path -LiteralPath $desktop)){ New-Item -ItemType Directory -Path $desktop -Force | Out-Null }; $lnkPath=Join-Path $desktop $env:RIGSLATE_SHORTCUT_NAME; $sc=$ws.CreateShortcut($lnkPath); $sc.TargetPath=$env:RIGSLATE_SHORTCUT_TARGET; $sc.WorkingDirectory=$env:RIGSLATE_SHORTCUT_WORKDIR; $sc.Description=$env:RIGSLATE_SHORTCUT_DESC; $sc.Save(); Write-Output ('Created Desktop shortcut: ' + $lnkPath)"
+if errorlevel 1 (
+    echo ERROR: Failed to create Windows Desktop shortcut for RigSlate Studio. 1>&2
+    exit /b 1
+)
 exit /b 0

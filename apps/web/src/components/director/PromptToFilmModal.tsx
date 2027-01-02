@@ -20,6 +20,7 @@ import {
   Upload,
   UserRound,
   Volume2,
+  Wand2,
   X,
 } from "lucide-react";
 import type React from "react";
@@ -41,6 +42,7 @@ import {
   getFilmJob,
   listProjectFilms,
   planFilm,
+  polishPrompt,
   resumeFilmJob,
 } from "../../api/filmsClient";
 import type {
@@ -60,6 +62,7 @@ import type {
   HardwareTierId,
   OutputResolution,
   PlannedShotBeat,
+  PromptPolishResponse,
   SystemStatus,
   UpscaleEngine,
   VisualStyle,
@@ -74,6 +77,10 @@ export interface PromptToFilmModalProps {
   projectId: string | null;
   projectName?: string | null;
   defaultAspectRatio?: AspectRatio;
+  initialPrompt?: string;
+  initialVisualStyle?: VisualStyle;
+  initialTitle?: string;
+  initialTargetDurationSec?: FilmLengthPreset;
   presets: readonly CameraPreset[];
   systemStatus: SystemStatus | null;
   characterRefs: readonly Asset[];
@@ -96,6 +103,7 @@ interface ModalErrorState {
 
 const MAX_TITLE_LENGTH = 120;
 const MAX_PROMPT_LENGTH = 4000;
+const MAX_POLISH_INPUT_LENGTH = 2000;
 const MIN_PROMPT_LENGTH = 3;
 const MAX_CHARACTER_REFS = 3;
 const FILM_POLL_INTERVAL_MS = 1500;
@@ -400,6 +408,10 @@ export function PromptToFilmModal({
   projectId,
   projectName = null,
   defaultAspectRatio = "16:9",
+  initialPrompt,
+  initialVisualStyle,
+  initialTitle,
+  initialTargetDurationSec,
   presets,
   systemStatus,
   characterRefs,
@@ -425,6 +437,7 @@ export function PromptToFilmModal({
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const charRefFileInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const polishAbortRef = useRef<AbortController | null>(null);
   const wasOpenRef = useRef<boolean>(false);
   const notifiedCompletedIdsRef = useRef<Set<string>>(new Set());
 
@@ -457,6 +470,11 @@ export function PromptToFilmModal({
     useState<FilmJobOut | null>(null);
 
   const [isPlanning, setIsPlanning] = useState<boolean>(false);
+  const [isPolishing, setIsPolishing] = useState<boolean>(false);
+  const [polishResult, setPolishResult] = useState<PromptPolishResponse | null>(
+    null,
+  );
+  const [polishError, setPolishError] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [isCancelling, setIsCancelling] = useState<boolean>(false);
   const [isResuming, setIsResuming] = useState<boolean>(false);
@@ -519,6 +537,9 @@ export function PromptToFilmModal({
   useEffect(() => {
     if (!open) {
       wasOpenRef.current = false;
+      polishAbortRef.current?.abort();
+      polishAbortRef.current = null;
+      setIsPolishing(false);
       return;
     }
     if (wasOpenRef.current) {
@@ -526,8 +547,32 @@ export function PromptToFilmModal({
     }
     wasOpenRef.current = true;
     setErrorState(null);
+    setPolishError(null);
+    setPolishResult(null);
     setAspectRatio(defaultAspectRatio);
-  }, [open, defaultAspectRatio]);
+    if (initialPrompt !== undefined) {
+      setPrompt(initialPrompt);
+      if (initialPrompt.trim().length > 0) {
+        setStep("brief");
+      }
+    }
+    if (initialVisualStyle !== undefined) {
+      setVisualStyle(initialVisualStyle);
+    }
+    if (initialTitle !== undefined) {
+      setTitle(initialTitle);
+    }
+    if (initialTargetDurationSec !== undefined) {
+      setTargetDurationSec(initialTargetDurationSec);
+    }
+  }, [
+    open,
+    defaultAspectRatio,
+    initialPrompt,
+    initialVisualStyle,
+    initialTitle,
+    initialTargetDurationSec,
+  ]);
 
   useEffect(() => {
     if (!open) {
@@ -540,6 +585,8 @@ export function PromptToFilmModal({
     return () => {
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
+      polishAbortRef.current?.abort();
+      polishAbortRef.current = null;
     };
   }, []);
 
@@ -563,7 +610,7 @@ export function PromptToFilmModal({
   }, [activeFilmJob, onFilmActivity, queryClient]);
 
   const isBusyMutation =
-    isPlanning || isGenerating || isCancelling || isResuming;
+    isPlanning || isPolishing || isGenerating || isCancelling || isResuming;
 
   const handleRequestClose = useCallback(() => {
     if (isPlanning || isGenerating) {
@@ -659,6 +706,55 @@ export function PromptToFilmModal({
     title,
     visualStyle,
   ]);
+
+  const handlePolishPrompt = async () => {
+    const trimmed = prompt.trim();
+    if (trimmed.length < MIN_PROMPT_LENGTH || isPlanning || isPolishing) {
+      return;
+    }
+
+    polishAbortRef.current?.abort();
+    const controller = new AbortController();
+    polishAbortRef.current = controller;
+
+    setPolishError(null);
+    setIsPolishing(true);
+    try {
+      const result = await polishPrompt(
+        {
+          prompt: trimmed.slice(0, MAX_POLISH_INPUT_LENGTH),
+          visual_style: visualStyle,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) {
+        return;
+      }
+      setPrompt(result.polished_prompt.slice(0, MAX_PROMPT_LENGTH));
+      setPolishResult(result);
+    } catch (error: unknown) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
+      setPolishError(
+        normalizeModalError(error, "Unable to polish film prompt.").message,
+      );
+    } finally {
+      if (polishAbortRef.current === controller) {
+        polishAbortRef.current = null;
+      }
+      setIsPolishing(false);
+    }
+  };
+
+  const handleRevertPolish = () => {
+    if (!polishResult) {
+      return;
+    }
+    setPrompt(polishResult.original_prompt);
+    setPolishResult(null);
+    setPolishError(null);
+  };
 
   const handlePlanSubmit = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
@@ -1000,6 +1096,7 @@ export function PromptToFilmModal({
     projectId !== null &&
     prompt.trim().length >= MIN_PROMPT_LENGTH &&
     !isPlanning &&
+    !isPolishing &&
     !uploadingRef;
 
   const progressStats = useMemo(() => {
@@ -1283,7 +1380,7 @@ export function PromptToFilmModal({
                     </div>
 
                     <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <label
                           htmlFor={promptInputId}
                           className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#ECEEF2]"
@@ -1296,9 +1393,35 @@ export function PromptToFilmModal({
                             *
                           </span>
                         </label>
-                        <span className="font-mono-tabular text-[11px] text-[#7D8596]">
-                          {prompt.length} / {MAX_PROMPT_LENGTH}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono-tabular text-[11px] text-[#7D8596]">
+                            {prompt.length} / {MAX_PROMPT_LENGTH}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            data-testid="director-polish-btn"
+                            loading={isPolishing}
+                            disabled={
+                              isPlanning ||
+                              isPolishing ||
+                              prompt.trim().length < MIN_PROMPT_LENGTH
+                            }
+                            onClick={() => {
+                              void handlePolishPrompt();
+                            }}
+                            leftIcon={
+                              <Wand2
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                            }
+                            className="min-h-[44px] sm:min-h-[30px] rounded-lg border-white/[0.10] bg-[#171A21] text-[#F2F4F8] enabled:hover:border-[#E05A2B]/45 enabled:hover:bg-[#1E222C]"
+                          >
+                            Polish Prompt
+                          </Button>
+                        </div>
                       </div>
                       <textarea
                         id={promptInputId}
@@ -1307,11 +1430,91 @@ export function PromptToFilmModal({
                         required
                         maxLength={MAX_PROMPT_LENGTH}
                         value={prompt}
-                        disabled={isPlanning}
-                        onChange={(event) => setPrompt(event.target.value)}
+                        disabled={isPlanning || isPolishing}
+                        onChange={(event) => {
+                          setPrompt(event.target.value);
+                          if (polishError) {
+                            setPolishError(null);
+                          }
+                        }}
                         placeholder="Describe your story arc, protagonist, setting, lighting, and atmosphere. Example: A lone courier walks through rain-slicked Tokyo alleys at midnight, stops as sodium headlights sweep past, then sprints across an elevated pedestrian bridge overlooking the glowing skyline."
                         className="min-h-[124px] w-full min-w-0 resize-y rounded-xl border border-white/[0.08] bg-[#111318] px-3.5 py-2.5 text-xs leading-relaxed text-[#ECEEF2] placeholder:text-[#7D8596] transition-colors enabled:hover:border-white/[0.16] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E05A2B] disabled:opacity-45"
                       />
+
+                      {polishError && (
+                        <div
+                          role="alert"
+                          className="flex items-start gap-2 rounded-lg border border-[#E04F5F]/35 bg-[#1C1215] px-3 py-2 text-xs text-[#F8A5AE]"
+                        >
+                          <AlertTriangle
+                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E04F5F]"
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0 break-words">
+                            {polishError}
+                          </span>
+                        </div>
+                      )}
+
+                      {polishResult && (
+                        <div
+                          data-testid="director-polish-result"
+                          role="status"
+                          aria-live="polite"
+                          className="flex flex-col gap-2 rounded-xl border border-[#3FB97C]/25 bg-[#0E1713] px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="min-w-0 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge
+                                tone="ready"
+                                dot
+                                data-testid="director-polish-cues-badge"
+                              >
+                                {polishResult.added_cues.length > 0
+                                  ? `${polishResult.added_cues.length} ${
+                                      polishResult.added_cues.length === 1
+                                        ? "cue"
+                                        : "cues"
+                                    } added`
+                                  : "Prompt polished"}
+                              </Badge>
+                              <span className="text-[11px] text-[#9FD6B9]">
+                                Cinematography polish applied
+                              </span>
+                            </div>
+                            {polishResult.added_cues.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {polishResult.added_cues.map((cue, index) => (
+                                  <span
+                                    key={`${cue}-${index}`}
+                                    className="inline-flex max-w-full items-center rounded-md border border-[#3FB97C]/22 bg-[#3FB97C]/10 px-2 py-0.5 text-[11px] font-medium text-[#C8F3DC]"
+                                  >
+                                    {cue}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            data-testid="director-polish-revert-btn"
+                            aria-label="Revert to original prompt"
+                            onClick={handleRevertPolish}
+                            leftIcon={
+                              <RotateCcw
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                            }
+                            className="min-h-[44px] sm:min-h-[30px] shrink-0 rounded-lg border border-white/[0.10] bg-[#14171E] text-[#F2F4F8] enabled:hover:bg-[#1E222D]"
+                          >
+                            Revert
+                          </Button>
+                        </div>
+                      )}
                     </div>
                   </div>
 
